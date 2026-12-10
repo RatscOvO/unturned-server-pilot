@@ -10,7 +10,7 @@
 2. 双击 **`一键开服.bat`**：自动预检 → 下载 SteamCMD → 从 Steam 官方 CDN 下载服务器文件 → 生成默认配置 → 启动。
 3. 把服务器控制台显示的 **Server Code** 发给朋友，朋友在游戏里用 Connect 输入即可加入（LAN + Server Code，零端口转发）。
 
-改服务器名/地图/密码/模组：双击 **`管理面板.bat`**。
+改服务器名/地图/密码/模组：双击 **`管理面板.bat`**，或打开 **Web 指挥台**（管理面板菜单 21，或 `powershell -File pilot.ps1 -Action WebUI`，或 exe 里点「打开 Web 指挥台」）。
 想要图形界面：Release ZIP 里带预编译的 `UnturnedServerPilot.exe`，双击即可（需与 `pilot.ps1` 同目录），顶部显示当前实例与端口，开服后点「复制 Server Code」即可发给朋友；从源码仓库下载的可用 `build.bat` 用系统自带 csc.exe 编译。打 tag / 手动触发 CI 时，GitHub Actions（windows-latest）会用 csc.exe 编译 EXE 并随干净 ZIP 一起上传 artifact。
 
 ## 功能一览
@@ -27,6 +27,7 @@
 | 诊断 | 日志查看、常见报错自动诊断（端口/模组/配置/GSLT）、脱敏诊断报告导出（Server Code/token/password/IP/Steam64ID/用户路径）、性能监控（CPU/内存/运行时长） |
 | 联机 | 加入信息一键复制（Server Code 日志解析，GUI「复制 Server Code」按钮 / `-Action CopyJoinInfo`）、端口检测、UPnP/端口转发引导、防火墙规则添加（单独提权） |
 | 报错体验 | 全中文报错 + 错误码（USP001–USP999，见 `docs/错误码对照表.md`），窗口不闪退 |
+| Web 指挥台（v2.0.0） | 本地亮色毛玻璃双栏面板（HttpListener 仅 127.0.0.1 随机端口 + 一次性 Token，零 CDN/零依赖）：总览实时日志、可视化配置、Workshop 合集码、玩家权限、性能 SVG 曲线与联机诊断、备份计划。控制台指令类操作（say/save/day/night/kick/ban）因拿不到服务器标准输入会明确报错并给出指令文本，不假装发送 |
 | 兼容性 | Win10/Win11、中文/空格路径、非管理员可运行、旧硬件只提示不硬拦、.NET/PowerShell 依赖检测 |
 
 ## 重要说明
@@ -37,7 +38,7 @@
 - **Rocket**：原版 Rocket 已停更，本工具使用随服务器分发的 `Extras/Rocket.Unturned`（LDM 方式复制到 `Modules/`），插件放 `Servers/<实例>/Rocket/Plugins/`。工具不会自动下载任意 DLL。
 - **配置与退出码**：`pilot.json` 加载时逐项校验实例 id/端口/类型，不合法拒绝加载；脚本失败以退出码 1 结束，bat/GUI/计划任务可感知；`-NonInteractive` 模式确认走默认或报错，绝不卡死等待输入。
 - **高级配置**：管理面板菜单 20 优先打开实例根目录的 `Config.json`（现代 U3DS），不存在时回退旧版 `Config.txt`。
-- **未实机验证（诚实标注）**：v1.0.3 在 v1.0.2 外部审查修复基础上完善 GUI 高 DPI、实例/端口展示与复制 Server Code、菜单分组和高级配置兼容，并通过静态验证与 GitHub Actions 的 Windows PowerShell 5.1 解析/csc 编译检查；但**尚未在真实 Windows 机器上完整跑通**下载→开服→朋友加入全流程。欢迎按 `docs/使用说明.md` 实测并带脱敏诊断报告提 Issue。
+- **未实机验证（诚实标注）**：v2.0.0 新增本地 Web 指挥台与 exe 轻量启动壳，并通过静态验证与 GitHub Actions 的 Windows PowerShell 5.1 解析/csc 编译检查（CI 打包校验 ZIP 内含 web/index.html 与 exe）；但**尚未在真实 Windows 机器上完整跑通**下载→开服→朋友加入全流程。欢迎按 `docs/使用说明.md` 实测并带脱敏诊断报告提 Issue。
 
 ## 文档
 

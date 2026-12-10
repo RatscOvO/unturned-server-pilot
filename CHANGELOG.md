@@ -1,5 +1,17 @@
 # Changelog
 
+## v2.0.0 - 2026-12-10
+
+大版本：现代开服指挥台。
+
+- 新增本地 Web 控制台（`web/index.html` + `pilot.ps1 -Action WebUI`，管理面板菜单 21）：PowerShell 原生 HttpListener 仅监听 127.0.0.1 随机端口，每次启动生成高熵随机 Token，写 API 强制 Token + POST；亮色毛玻璃双栏 Bento，CSS/JS/SVG 全部本地内联，零 CDN/零外部依赖。
+- 六个页面：总览与实时控制台（实例切换、启停/重启后台执行、日志流高亮、复制好友入服卡片）、可视化配置中心（Commands.dat + Config.json/Config.txt 现有键，保存校验并自动备份，密码/GSLT 不回显）、Workshop 模组管理（URL/ID 提取去重、备注、合集码导入导出、写入 WorkshopDownloadConfig.json）、玩家与权限（日志解析在线玩家、Adminlist/Whitelist/Blacklist 名单文件编辑并备份）、性能监控与联机诊断（2 秒采样 SVG 折线、端口/防火墙/SteamCMD/服务器文件红绿灯）、备份与计划任务（列表/备份/回档校验、定时备份、崩溃拉起开关）。
+- 诚实边界：服务器由 ServerHelper.bat 独立窗口启动，工具拿不到其标准输入；控制台指令（say/save/day/night/自定义指令）与踢出/封禁一律明确报错并给出要输入的指令文本，绝不假装已发送。安全关服仍需到服务器窗口输入 save 再 shutdown。
+- `UnturnedServerPilot.exe` 改为轻量启动壳：新增「打开 Web 指挥台」按钮，保留状态灯、实例/端口、复制 Server Code 与紧急启停；关窗不连带杀游戏服务器。
+- CI/打包：打包脚本同步打入 `web/index.html`；CI 在打包后校验 ZIP 内含 `web/index.html` 与 CI 编译的 `UnturnedServerPilot.exe`，缺失即失败，避免再发缺 exe 的包。本地打包无 exe 时仍放图形界面说明.txt。
+
+已知边界：仍未在真实 Windows 机器实机验证全流程（静态验证 + CI 解析/编译，见 README）。
+
 ## v1.0.3 - 2026-12-10
 
 细节与体验版：

@@ -1,10 +1,10 @@
 ﻿<#
 打包 Release: 生成 UnturnedServerPilot-v<版本>.zip + SHA256
-用法: powershell -ExecutionPolicy Bypass -File tools\打包Release.ps1 [-Version 1.0.3]
-玩家 ZIP 只含: 入口 bat、pilot.ps1、预编译 exe(存在时)或图形界面说明、用户文档、LICENSE、模板 pilot.json。
+用法: powershell -ExecutionPolicy Bypass -File tools\打包Release.ps1 [-Version 2.0.0]
+玩家 ZIP 只含: 入口 bat、pilot.ps1、web/index.html、预编译 exe(存在时)或图形界面说明、用户文档、LICENSE、模板 pilot.json。
 绝不打包 .github/src/tools/内部清单,也不打包 steamcmd/U3DS/备份/日志等游戏本体与本地数据。
 #>
-param([string]$Version = '1.0.3')
+param([string]$Version = '2.0.0')
 $ErrorActionPreference = 'Stop'
 try {
     $root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
@@ -29,6 +29,12 @@ try {
         if (Test-Path -LiteralPath $docPath) { Copy-Item -LiteralPath $docPath -Destination $docsOut -Force }
         else { throw "缺少用户文档: docs\$doc" }
     }
+    # Web 指挥台前端(零依赖单文件)
+    $webSrc = Join-Path (Join-Path $root 'web') 'index.html'
+    if (-not (Test-Path -LiteralPath $webSrc)) { throw '缺少必需文件: web\index.html' }
+    $webOut = Join-Path $staging 'web'
+    New-Item -ItemType Directory -Path $webOut -Force | Out-Null
+    Copy-Item -LiteralPath $webSrc -Destination $webOut -Force
     # 预编译 exe: CI 或本地 build.bat 编出后放在根目录则打入;没有则放说明文件,不让玩家自己编译
     $exePath = Join-Path $root 'UnturnedServerPilot.exe'
     if (Test-Path -LiteralPath $exePath) {

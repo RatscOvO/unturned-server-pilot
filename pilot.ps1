@@ -1,5 +1,5 @@
 ﻿<#
-UnturnedServerPilot v1.0.3 - Unturned 专用服务器一键开服工具
+UnturnedServerPilot v2.0.0 - Unturned 专用服务器一键开服工具
 PowerShell 5.1 (Windows 10/11 自带), 零依赖.
 用法: 双击 一键开服.bat / 管理面板.bat; 或 powershell -File pilot.ps1 -Action Menu
 说明: 本工具不分发游戏本体; 服务器文件由 SteamCMD 从 Steam 官方 CDN 下载 (AppID 1110390).
@@ -11,7 +11,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $script:NonInteractive = [bool]$NonInteractive
-$script:Version = '1.0.3'
+$script:Version = '2.0.0'
 # 强制 TLS 1.2(旧系统默认可能协商低版本被 CDN 拒绝)
 try { [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12 } catch { }
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
@@ -108,7 +108,7 @@ function Pause-Return {
 # ---------------- 配置 pilot.json ----------------
 function Get-DefaultConfig {
     return [ordered]@{
-        version = '1.0.3'
+        version = '2.0.0'
         u3dsPath = ''            # 空 = 工具目录下 U3DS; 导入已有服务器时填其路径
         currentInstance = 'MyServer'
         downloadSource = 'Official'  # 默认只用官方源;Auto/Manual 仅在 allowMirrors=true(显式 opt-in)时生效
@@ -690,7 +690,7 @@ function Invoke-SteamCmdUpdate {
 }
 
 # ---------------- 实例配置 Commands.dat / Workshop ----------------
-$script:ManagedKeys = @('Name', 'Map', 'MaxPlayers', 'Owner', 'Cheats', 'Password', 'PvE', 'Perspective', 'Port', 'Mode', 'GSLT')
+$script:ManagedKeys = @('Name', 'Map', 'MaxPlayers', 'Owner', 'Cheats', 'Password', 'PvE', 'Perspective', 'Port', 'Mode', 'GSLT', 'Cycle', 'Whitelisted')
 function Get-CommandsPath { param($Cfg, [string]$Id) return (Join-Path (Join-Path (Get-InstanceDir $Cfg $Id) 'Server') 'Commands.dat') }
 function Read-Commands {
     param([string]$Path)
@@ -1757,6 +1757,7 @@ function Invoke-MainMenu {
         Write-Host '    9. 备份 / 回档                 15. 定时备份 / 崩溃拉起'
         Write-Host '    11. 日志查看与诊断             12. 加入信息 / 端口 / 防火墙'
         Write-Host '    16. 性能监控                   19. 常见问题排查'
+        Write-Host '  [Web 指挥台] 21. 打开本地 Web 控制台(浏览器,仅本机)'
         Write-Host '  0. 退出'
         $choice = Read-PilotInput '请选择'
         try {
@@ -1836,6 +1837,7 @@ function Invoke-MainMenu {
                     if ($advancedConfig) { Start-Process notepad.exe -ArgumentList ('"' + $advancedConfig + '"'); Write-Info "已打开 $advancedConfig(现代 U3DS 为 Config.json,旧版为 Config.txt;难度在配置向导里改 Mode;这里改其他高级项,改前停服,改后重启)" }
                     else { Write-Warn2 '高级配置还不存在: Config.json(现代 U3DS)或 Config.txt(旧版)由游戏首次启动在实例根目录生成。先启动一次服务器再来。' }
                 }
+                '21' { Invoke-WebUI $Cfg }
                 '0' { return $true }
                 default { Write-Warn2 '请输入菜单数字' }
             }
@@ -1844,6 +1846,528 @@ function Invoke-MainMenu {
         }
         if ($choice -ne '0') { Pause-Return }
     }
+}
+
+
+# ---------------- 本地 Web 指挥台 (v2.0.0) ----------------
+# HttpListener 仅监听 127.0.0.1 随机端口 + 高熵 Token;写 API 强制 Token+POST。
+# 控制台指令类操作:服务器由 ServerHelper.bat 独立窗口启动,工具拿不到其标准输入,
+# 一律明确报错并给出要输入的指令,绝不假装已发送。
+$script:WebCpuLast = $null
+function New-WebToken {
+    $bytes = New-Object byte[] 32
+    $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+    try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
+    return ([System.BitConverter]::ToString($bytes) -replace '-', '').ToLowerInvariant()
+}
+function Send-WebJson {
+    param($Context, [int]$Status, $Obj)
+    $json = $Obj | ConvertTo-Json -Depth 8
+    $buf = [System.Text.Encoding]::UTF8.GetBytes($json)
+    $Context.Response.StatusCode = $Status
+    $Context.Response.ContentType = 'application/json; charset=utf-8'
+    $Context.Response.ContentLength64 = $buf.Length
+    $Context.Response.OutputStream.Write($buf, 0, $buf.Length)
+    $Context.Response.OutputStream.Close()
+}
+function Read-WebBody {
+    param($Context)
+    if ($Context.Request.ContentLength64 -gt 1048576) { throw '请求体过大(上限 1MB)' }
+    $reader = New-Object System.IO.StreamReader($Context.Request.InputStream, [System.Text.Encoding]::UTF8)
+    try { $text = $reader.ReadToEnd() } finally { $reader.Dispose() }
+    if ([string]::IsNullOrWhiteSpace($text)) { return [pscustomobject]@{} }
+    return ($text | ConvertFrom-Json)
+}
+function Start-WebBackgroundAction {
+    param([string]$ActionName, [string]$InstanceId)
+    $scriptPath = Join-Path $script:Root 'pilot.ps1'
+    $logPath = Join-Path $script:LogDir ('web-' + $ActionName + '-' + (Get-Date -Format 'yyyyMMddHHmmss') + '.log')
+    $args = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $scriptPath + '"'), '-Action', $ActionName, '-InstanceId', $InstanceId, '-NonInteractive')
+    Start-Process -FilePath 'powershell.exe' -ArgumentList $args -WorkingDirectory $script:Root -WindowStyle Hidden -RedirectStandardOutput $logPath -RedirectStandardError ($logPath + '.err') | Out-Null
+    return $logPath
+}
+function Get-WebState {
+    param($Cfg)
+    $inst = Get-CurrentInstance $Cfg
+    $proc = Get-ServerProcess $Cfg $inst.id
+    $instances = @()
+    foreach ($i in @($Cfg.instances)) { $instances += [ordered]@{ id = [string]$i.id; port = [int]$i.port; internet = [bool]$i.internet } }
+    return [ordered]@{
+        ok = $true; version = $script:Version; currentInstance = [string]$inst.id
+        instances = $instances; running = ($null -ne $proc)
+        pid = $(if ($null -ne $proc) { $proc.Id } else { $null })
+        internet = [bool]$inst.internet; serverCode = (Find-ServerCode $Cfg)
+        autoRestartOnCrash = [bool]$Cfg.autoRestartOnCrash
+    }
+}
+function Get-GameplayConfigPath {
+    param($Cfg, [string]$Id)
+    $dir = Get-InstanceDir $Cfg $Id
+    $json = Join-Path $dir 'Config.json'
+    if (Test-Path -LiteralPath $json) { return $json }
+    $txt = Join-Path $dir 'Config.txt'
+    if (Test-Path -LiteralPath $txt) { return $txt }
+    return $null
+}
+function Find-JsonSectionValue {
+    param($Obj, [string]$Section, [string]$Key)
+    if ($null -eq $Obj -or $Obj -isnot [pscustomobject]) { return $null }
+    foreach ($prop in $Obj.PSObject.Properties) {
+        if ($prop.Name -eq $Section -and $prop.Value -is [pscustomobject]) {
+            foreach ($sub in $prop.Value.PSObject.Properties) {
+                if ($sub.Name -eq $Key) { return $sub.Value }
+            }
+        }
+        $found = Find-JsonSectionValue $prop.Value $Section $Key
+        if ($null -ne $found) { return $found }
+    }
+    return $null
+}
+function Set-JsonSectionValue {
+    param($Obj, [string]$Section, [string]$Key, $Value)
+    if ($null -eq $Obj -or $Obj -isnot [pscustomobject]) { return $false }
+    foreach ($prop in $Obj.PSObject.Properties) {
+        if ($prop.Name -eq $Section -and $prop.Value -is [pscustomobject]) {
+            foreach ($sub in $prop.Value.PSObject.Properties) {
+                if ($sub.Name -eq $Key) { $sub.Value = $Value; return $true }
+            }
+        }
+        if (Set-JsonSectionValue $prop.Value $Section $Key $Value) { return $true }
+    }
+    return $false
+}
+function Get-GameplayValues {
+    param($Cfg, [string]$Id)
+    $result = [ordered]@{ loot = $null; zombie = $null; path = $null }
+    $path = Get-GameplayConfigPath $Cfg $Id
+    if (-not $path) { return $result }
+    $result.path = [System.IO.Path]::GetFileName($path)
+    try {
+        if ($path -match '\.json$') {
+            $obj = Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json
+            $result.loot = Find-JsonSectionValue $obj 'Items' 'Spawn_Chance'
+            $z = Find-JsonSectionValue $obj 'Zombies' 'Spawn_Chance'
+            if ($null -eq $z) { $z = Find-JsonSectionValue $obj 'Zombies' 'Damage_Multiplier' }
+            $result.zombie = $z
+        } else {
+            $section = ''
+            foreach ($line in (Get-Content -LiteralPath $path -Encoding UTF8)) {
+                $trim = $line.Trim()
+                if ($trim -match '^([A-Za-z]+)\s*$') { $section = $Matches[1]; continue }
+                if ($section -eq 'Items' -and $trim -match '^Spawn_Chance\s+([0-9.]+)') { $result.loot = [double]$Matches[1] }
+                if ($section -eq 'Zombies' -and $trim -match '^(Spawn_Chance|Damage_Multiplier)\s+([0-9.]+)') { $result.zombie = [double]$Matches[2] }
+            }
+        }
+    } catch { Write-PilotLog "Gameplay config read failed: $($_.Exception.Message)" }
+    return $result
+}
+function Save-GameplayValues {
+    param($Cfg, [string]$Id, $Loot, $Zombie)
+    if ($null -eq $Loot -and $null -eq $Zombie) { return }
+    $path = Get-GameplayConfigPath $Cfg $Id
+    if (-not $path) { throw '高级配置 Config.json/Config.txt 尚不存在(由游戏首次启动生成),掉落/僵尸参数无法写入,已中止保存' }
+    $current = Get-GameplayValues $Cfg $Id
+    if ($null -ne $Loot -and $null -eq $current.loot) { throw 'Config 中未找到 Items.Spawn_Chance,拒绝编造键名写入,已中止保存' }
+    if ($null -ne $Zombie -and $null -eq $current.zombie) { throw 'Config 中未找到 Zombies 相关键,拒绝编造键名写入,已中止保存' }
+    Copy-Item -LiteralPath $path -Destination ($path + '.bak-' + (Get-Date -Format 'yyyyMMddHHmmss')) -Force
+    if ($path -match '\.json$') {
+        $raw = Get-Content -LiteralPath $path -Raw -Encoding UTF8
+        $obj = $raw | ConvertFrom-Json
+        if ($null -ne $Loot) { [void](Set-JsonSectionValue $obj 'Items' 'Spawn_Chance' ([double]$Loot)) }
+        if ($null -ne $Zombie) {
+            if (-not (Set-JsonSectionValue $obj 'Zombies' 'Spawn_Chance' ([double]$Zombie))) {
+                [void](Set-JsonSectionValue $obj 'Zombies' 'Damage_Multiplier' ([double]$Zombie))
+            }
+        }
+        $json = $obj | ConvertTo-Json -Depth 12
+        [void]($json | ConvertFrom-Json)
+        [System.IO.File]::WriteAllText($path, $json, (New-Object System.Text.UTF8Encoding($false)))
+    } else {
+        $lines = @(Get-Content -LiteralPath $path -Encoding UTF8)
+        $section = ''; $out = @()
+        foreach ($line in $lines) {
+            $trim = $line.Trim()
+            if ($trim -match '^([A-Za-z]+)\s*$') { $section = $Matches[1] }
+            if ($null -ne $Loot -and $section -eq 'Items' -and $trim -match '^Spawn_Chance\s+') {
+                $out += ('    Spawn_Chance ' + ([double]$Loot).ToString([System.Globalization.CultureInfo]::InvariantCulture)); continue
+            }
+            if ($null -ne $Zombie -and $section -eq 'Zombies' -and $trim -match '^(Spawn_Chance|Damage_Multiplier)\s+') {
+                $out += ('    ' + $Matches[1] + ' ' + ([double]$Zombie).ToString([System.Globalization.CultureInfo]::InvariantCulture)); continue
+            }
+            $out += $line
+        }
+        [System.IO.File]::WriteAllLines($path, [string[]]$out, (New-Object System.Text.UTF8Encoding($false)))
+    }
+}
+function Get-WorkshopNotesPath { param($Cfg, [string]$Id) return (Join-Path (Get-InstanceDir $Cfg $Id) 'pilot-workshop-notes.json') }
+function Read-WorkshopNotes {
+    param($Cfg, [string]$Id)
+    $path = Get-WorkshopNotesPath $Cfg $Id
+    if (-not (Test-Path -LiteralPath $path)) { return @{} }
+    try {
+        $obj = Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json
+        $map = @{}
+        foreach ($prop in $obj.PSObject.Properties) { $map[$prop.Name] = [string]$prop.Value }
+        return $map
+    } catch { return @{} }
+}
+function Save-WorkshopNotes {
+    param($Cfg, [string]$Id, $Notes)
+    $path = Get-WorkshopNotesPath $Cfg $Id
+    $dir = Split-Path -Parent $path
+    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    [System.IO.File]::WriteAllText($path, ($Notes | ConvertTo-Json -Depth 4), (New-Object System.Text.UTF8Encoding($false)))
+}
+function Get-ListIds {
+    param([string]$Path)
+    $ids = @()
+    if (Test-Path -LiteralPath $Path) {
+        foreach ($line in (Get-Content -LiteralPath $Path -Encoding UTF8 -ErrorAction SilentlyContinue)) {
+            foreach ($m in [regex]::Matches($line, '7656\d{13}')) { if ($ids -notcontains $m.Value) { $ids += $m.Value } }
+        }
+    }
+    return $ids
+}
+function Edit-IdListFile {
+    param([string]$Path, [string]$SteamId, [bool]$Add)
+    $dir = Split-Path -Parent $Path
+    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    $lines = @()
+    if (Test-Path -LiteralPath $Path) {
+        Copy-Item -LiteralPath $Path -Destination ($Path + '.bak-' + (Get-Date -Format 'yyyyMMddHHmmss')) -Force
+        $lines = @(Get-Content -LiteralPath $Path -Encoding UTF8)
+    }
+    if ($Add) {
+        if ((Get-ListIds $Path) -contains $SteamId) { return '已在名单中' }
+        $lines += $SteamId
+    } else {
+        $lines = @($lines | Where-Object { $_ -notmatch [regex]::Escape($SteamId) })
+    }
+    [System.IO.File]::WriteAllLines($Path, [string[]]$lines, (New-Object System.Text.UTF8Encoding($false)))
+    return '已写入名单文件(已备份旧文件),重启服务器或在控制台执行对应命令后生效'
+}
+function Invoke-WebRestore {
+    param($Cfg, [string]$Name)
+    $inst = Get-CurrentInstance $Cfg
+    if ($Name -notmatch ('^' + [regex]::Escape($inst.id) + '-\d{8}-\d{6}\.zip$')) { throw '备份文件名不合法' }
+    if ($null -ne (Get-ServerProcess $Cfg $inst.id)) { throw '请先安全停服再回档' }
+    $backupFile = Join-Path (Get-BackupDir) $Name
+    if (-not (Test-Path -LiteralPath $backupFile)) { throw '备份文件不存在' }
+    $autoBackup = Invoke-Backup $Cfg 'Web回档前自动备份'
+    if (-not $autoBackup) { throw '回档前自动备份失败,已中止回档' }
+    $dir = Get-InstanceDir $Cfg $inst.id
+    $serversDir = Join-Path (Get-U3dsPath $Cfg) 'Servers'
+    $tempDir = Join-Path (Get-BackupDir) ('restore-tmp-' + [guid]::NewGuid().ToString('N'))
+    $oldDir = Join-Path $serversDir ('.restore-old-' + [guid]::NewGuid().ToString('N'))
+    try {
+        New-Item -ItemType Directory -Path $tempDir -Force | Out-Null
+        try { Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction Stop } catch { }
+        $archive = [System.IO.Compression.ZipFile]::OpenRead($backupFile)
+        try {
+            foreach ($entry in $archive.Entries) {
+                $entryName = $entry.FullName
+                if ($entryName -match '^[a-zA-Z]:' -or $entryName.StartsWith('/') -or $entryName.StartsWith('\')) { throw "备份条目路径不安全: $entryName" }
+                $destPath = [System.IO.Path]::GetFullPath((Join-Path $tempDir $entryName))
+                if (-not (Test-PathInsideRoot $destPath $tempDir -AllowEqual)) { throw "备份条目穿越目标目录: $entryName" }
+            }
+        } finally { $archive.Dispose() }
+        Expand-Archive -LiteralPath $backupFile -DestinationPath $tempDir -Force
+        if (-not (Test-Path -LiteralPath $serversDir)) { New-Item -ItemType Directory -Path $serversDir -Force | Out-Null }
+        $hadOld = Test-Path -LiteralPath $dir
+        if ($hadOld) { Move-Item -LiteralPath $dir -Destination $oldDir -Force }
+        try { Move-Item -LiteralPath $tempDir -Destination $dir -Force }
+        catch {
+            if ($hadOld -and (Test-Path -LiteralPath $oldDir) -and -not (Test-Path -LiteralPath $dir)) { Move-Item -LiteralPath $oldDir -Destination $dir -Force }
+            throw
+        }
+        if ($hadOld -and (Test-Path -LiteralPath $oldDir) -and (Test-PathInsideRoot $oldDir $serversDir)) { Remove-Item -LiteralPath $oldDir -Recurse -Force }
+        return '回档完成,启动服务器验证存档'
+    } finally {
+        if ((Test-Path -LiteralPath $tempDir) -and (Test-PathInsideRoot $tempDir (Get-BackupDir))) { Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+}
+function Invoke-WebApi {
+    param($Context, [string]$Path)
+    $cfg = Load-Config
+    $inst = Get-CurrentInstance $cfg
+    $method = $Context.Request.HttpMethod
+    if ($method -eq 'GET' -and $Path -eq '/api/state') { Send-WebJson $Context 200 (Get-WebState $cfg); return }
+    if ($method -eq 'GET' -and $Path -eq '/api/logs') {
+        $log = Get-LatestLogFile $cfg; $lines = @()
+        if ($log) { try { $lines = @(Get-Content -LiteralPath $log -Tail 300 -Encoding UTF8) } catch { } }
+        Send-WebJson $Context 200 ([ordered]@{ ok = $true; lines = $lines }); return
+    }
+    if ($method -eq 'GET' -and $Path -eq '/api/joincard') {
+        $cmds = (Read-Commands (Get-CommandsPath $cfg $inst.id)).Map
+        $code = Find-ServerCode $cfg
+        if (-not $inst.internet -and -not $code) { Send-WebJson $Context 409 ([ordered]@{ ok = $false; error = '暂未从日志解析到 Server Code,未生成入服卡片。等日志出现 Loading level: 100% 后重试。' }); return }
+        $lines = @("Unturned 服务器: $($cmds['Name'])")
+        if ($inst.internet) { $lines += '加入: 游戏服务器浏览器搜索上面名字' } else { $lines += "加入: 游戏 Connect 输入 Server Code: $code" }
+        if ($cmds['Password']) { $lines += '有密码: 请向服主索取' }
+        Send-WebJson $Context 200 ([ordered]@{ ok = $true; text = ($lines -join "`r`n") }); return
+    }
+    if ($method -eq 'GET' -and $Path -eq '/api/config') {
+        Ensure-InstanceConfig $cfg $inst
+        $cmds = (Read-Commands (Get-CommandsPath $cfg $inst.id)).Map
+        $safe = [ordered]@{}
+        foreach ($k in @('Name', 'Map', 'MaxPlayers', 'Owner', 'Perspective', 'Port', 'Mode', 'Cycle')) { $safe[$k] = $cmds[$k] }
+        $safe['PvE'] = ($cmds['PvE'] -eq '__FLAG__'); $safe['Cheats'] = ($cmds['Cheats'] -eq '__FLAG__')
+        $gameplay = Get-GameplayValues $cfg $inst.id
+        $note = '保存前校验并自动备份旧配置;密码/GSLT 不回显,留空不改。'
+        if (-not $gameplay.path) { $note += ' 高级配置 Config.json/Config.txt 尚不存在,掉落/僵尸项已禁用,首次启动生成后可用。' }
+        Send-WebJson $Context 200 ([ordered]@{ ok = $true; commands = $safe; gameplay = $gameplay; note = $note }); return
+    }
+    if ($method -eq 'GET' -and $Path -eq '/api/workshop') {
+        Ensure-InstanceConfig $cfg $inst
+        $ids = @(Read-WorkshopIds $cfg $inst.id); $notes = Read-WorkshopNotes $cfg $inst.id
+        $items = @(); foreach ($id in $ids) { $items += [ordered]@{ id = [string]$id; note = [string]$notes[[string]$id] } }
+        $codeObj = [ordered]@{ items = $items }
+        $code = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes(($codeObj | ConvertTo-Json -Depth 5 -Compress)))
+        Send-WebJson $Context 200 ([ordered]@{ ok = $true; items = $items; collectionCode = $code }); return
+    }
+    if ($method -eq 'GET' -and $Path -eq '/api/players') {
+        $online = @{}; $log = Get-LatestLogFile $cfg
+        if ($log) {
+            try {
+                foreach ($line in (Get-Content -LiteralPath $log -Tail 2000 -Encoding UTF8)) {
+                    foreach ($m in [regex]::Matches($line, '7656\d{13}')) {
+                        if ($line -match '(?i)disconnect|left|quit|kick|ban') { $online.Remove($m.Value) }
+                        else {
+                            $name = ($line -replace '7656\d{13}', '' -replace '[^A-Za-z0-9 _\-\u4e00-\u9fa5]', ' ').Trim()
+                            if ($name.Length -gt 40) { $name = $name.Substring(0, 40) }
+                            $online[$m.Value] = $name
+                        }
+                    }
+                }
+            } catch { }
+        }
+        $onlineList = @(); foreach ($k in $online.Keys) { $onlineList += [ordered]@{ id = $k; name = $online[$k] } }
+        $serverDir = Join-Path (Get-InstanceDir $cfg $inst.id) 'Server'
+        Send-WebJson $Context 200 ([ordered]@{
+            ok = $true; online = $onlineList
+            admins = @(Get-ListIds (Join-Path $serverDir 'Adminlist.dat'))
+            whitelist = @(Get-ListIds (Join-Path $serverDir 'Whitelist.dat'))
+            bans = @(Get-ListIds (Join-Path $serverDir 'Blacklist.dat'))
+        }); return
+    }
+    if ($method -eq 'GET' -and $Path -eq '/api/metrics') {
+        $proc = Get-ServerProcess $cfg $inst.id
+        $cpu = 0; $mem = 0; $uptime = 0
+        if ($null -ne $proc) {
+            $mem = [math]::Round($proc.WorkingSet64 / 1MB, 0)
+            $uptime = [math]::Round(((Get-Date) - $proc.StartTime).TotalMinutes, 0)
+            $nowMs = $proc.TotalProcessorTime.TotalMilliseconds; $now = Get-Date
+            if ($script:WebCpuLast -and $script:WebCpuLast.Pid -eq $proc.Id) {
+                $elapsed = ($now - $script:WebCpuLast.At).TotalMilliseconds
+                if ($elapsed -gt 0) { $cpu = [math]::Round((($nowMs - $script:WebCpuLast.Ms) / $elapsed / $env:NUMBER_OF_PROCESSORS) * 100, 1) }
+            }
+            $script:WebCpuLast = @{ Pid = $proc.Id; Ms = $nowMs; At = $now }
+        }
+        $diskFree = 0
+        try { $drive = Get-PSDrive -Name ([System.IO.Path]::GetPathRoot($script:Root).Substring(0, 1)); $diskFree = [math]::Round($drive.Free / 1GB, 1) } catch { }
+        $diag = @()
+        $portFree = (Test-UdpPortFree ([int]$inst.port)) -and (Test-UdpPortFree ([int]$inst.port + 1))
+        $diag += [ordered]@{ name = '端口'; ok = [bool]($portFree -or ($null -ne $proc)); detail = $(if ($null -ne $proc) { "UDP $($inst.port)/$([int]$inst.port + 1) 由运行中服务器占用" } elseif ($portFree) { "UDP $($inst.port)/$([int]$inst.port + 1) 空闲" } else { "UDP $($inst.port)/$([int]$inst.port + 1) 被其他程序占用" }) }
+        $fwOk = $false; $fwDetail = '未检测到本工具防火墙规则(LAN+Server Code 一般不需要)'
+        try {
+            $rule = Get-NetFirewallRule -DisplayName "UnturnedServerPilot UDP $($inst.port)-$([int]$inst.port + 1)" -ErrorAction Stop
+            if ($rule) { $fwOk = $true; $fwDetail = '已添加 UDP 入站规则' }
+        } catch { }
+        $diag += [ordered]@{ name = '防火墙'; ok = $fwOk; detail = $fwDetail }
+        $steamExe = Join-Path (Get-SteamCmdDir) 'steamcmd.exe'
+        $steamOk = (Test-Path -LiteralPath $steamExe)
+        $diag += [ordered]@{ name = 'SteamCMD'; ok = [bool]$steamOk; detail = $(if ($steamOk) { 'steamcmd.exe 已存在(运行时仍验 Valve 签名)' } else { '尚未下载,一键开服会自动下载' }) }
+        $u3dsOk = Test-Path -LiteralPath (Join-Path (Get-U3dsPath $cfg) 'ServerHelper.bat')
+        $diag += [ordered]@{ name = '服务器文件'; ok = [bool]$u3dsOk; detail = $(if ($u3dsOk) { 'ServerHelper.bat 存在' } else { '未下载,一键开服会自动下载' }) }
+        Send-WebJson $Context 200 ([ordered]@{ ok = $true; running = ($null -ne $proc); cpu = $cpu; memMB = $mem; diskFreeGB = $diskFree; uptimeMin = $uptime; diag = $diag }); return
+    }
+    if ($method -eq 'GET' -and $Path -eq '/api/backups') {
+        $items = @()
+        foreach ($f in @(Get-InstanceBackups $inst.id)) {
+            $items += [ordered]@{ name = $f.Name; time = $f.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss'); sizeMB = [math]::Round($f.Length / 1MB, 2) }
+        }
+        Send-WebJson $Context 200 ([ordered]@{ ok = $true; items = $items }); return
+    }
+    if ($method -ne 'POST') { Send-WebJson $Context 405 ([ordered]@{ ok = $false; error = '写操作必须用 POST' }); return }
+    $body = Read-WebBody $Context
+    if ($Path -eq '/api/action') {
+        $action = [string]$body.action
+        switch ($action) {
+            'switch' {
+                $target = Get-Instance $cfg ([string]$body.instanceId)
+                if ($null -eq $target) { throw '实例不存在' }
+                $cfg.currentInstance = $target.id; Save-Config $cfg
+                Send-WebJson $Context 200 ([ordered]@{ ok = $true; message = "已切换到实例 $($target.id)" }); return
+            }
+            'oneclick' { $log = Start-WebBackgroundAction 'OneClick' $inst.id; Send-WebJson $Context 200 ([ordered]@{ ok = $true; message = "一键开服已在后台启动,日志: $log" }); return }
+            'start' { $log = Start-WebBackgroundAction 'Start' $inst.id; Send-WebJson $Context 200 ([ordered]@{ ok = $true; message = "启动已在后台执行,日志: $log" }); return }
+            'stop' { $log = Start-WebBackgroundAction 'Stop' $inst.id; Send-WebJson $Context 200 ([ordered]@{ ok = $true; message = "安全停服等待已启动:请到服务器窗口输入 save 再 shutdown,工具会等待确认。日志: $log" }); return }
+            'restart' { $log = Start-WebBackgroundAction 'Restart' $inst.id; Send-WebJson $Context 200 ([ordered]@{ ok = $true; message = "重启已在后台执行:停服阶段请到服务器窗口输入 save 再 shutdown。日志: $log" }); return }
+            'backup' { $log = Start-WebBackgroundAction 'Backup' $inst.id; Send-WebJson $Context 200 ([ordered]@{ ok = $true; message = "备份已在后台执行,稍后刷新列表。日志: $log" }); return }
+            'restore' { $msg = Invoke-WebRestore $cfg ([string]$body.name); Send-WebJson $Context 200 ([ordered]@{ ok = $true; message = $msg }); return }
+            'command' {
+                $cmd = ([string]$body.command).Trim()
+                if (-not $cmd -or $cmd.Length -gt 200 -or $cmd -match '[\r\n]') { throw '指令不合法' }
+                Send-WebJson $Context 501 ([ordered]@{ ok = $false; error = "无法代发控制台指令:服务器由 ServerHelper.bat 独立窗口启动,工具拿不到其标准输入。请切到服务器窗口输入: $cmd" }); return
+            }
+            'schedule' {
+                $time = [string]$body.time
+                if ($time -notmatch '^([01]\d|2[0-3]):[0-5]\d$') { throw '时间格式应为 HH:mm' }
+                $taskName = 'UnturnedServerPilot-Backup-' + $inst.id
+                $scriptPath = Join-Path $script:Root 'pilot.ps1'
+                $tr = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$scriptPath`" -Action Backup -InstanceId `"$($inst.id)`" -NonInteractive"
+                & schtasks /Create /TN $taskName /TR $tr.Replace('"', '\"') /SC DAILY /ST $time /F | Out-Null
+                if ($LASTEXITCODE -ne 0) { throw "schtasks 退出码 $LASTEXITCODE" }
+                Send-WebJson $Context 200 ([ordered]@{ ok = $true; message = "已创建每天 $time 定时备份(实例 $($inst.id))" }); return
+            }
+            'scheduleDelete' {
+                & schtasks /Delete /TN ('UnturnedServerPilot-Backup-' + $inst.id) /F | Out-Null
+                if ($LASTEXITCODE -ne 0) { throw "删除定时备份未成功或任务不存在(schtasks 退出码 $LASTEXITCODE)" }
+                Send-WebJson $Context 200 ([ordered]@{ ok = $true; message = '已删除定时备份' }); return
+            }
+            'crashToggle' {
+                $cfg.autoRestartOnCrash = [bool]$body.enabled; Save-Config $cfg
+                Send-WebJson $Context 200 ([ordered]@{ ok = $true; message = "崩溃自动拉起已设置为 $($cfg.autoRestartOnCrash)(下次启动服务器时附带监控)" }); return
+            }
+            default { throw "未知 action: $action" }
+        }
+    }
+    if ($Path -eq '/api/config') {
+        if ([string]$body.name -and ([string]$body.name).Length -gt 64) { throw '服务器名太长(<=64)' }
+        if ([string]$body.map -notmatch '^[A-Za-z0-9 _-]{1,64}$') { throw '地图名不合法' }
+        if ([int]$body.maxPlayers -lt 1 -or [int]$body.maxPlayers -gt 100) { throw '人数需为 1-100' }
+        if (@('Easy', 'Normal', 'Hard') -notcontains [string]$body.mode) { throw '难度不合法' }
+        if ([int]$body.port -lt 1024 -or [int]$body.port -gt 65534) { throw '端口需为 1024-65534' }
+        if (@('First', 'Third', 'Both', 'Vehicle') -notcontains [string]$body.perspective) { throw '视角不合法' }
+        if ([string]$body.password -and [string]$body.password -ne 'none' -and [string]$body.password -match '\s') { throw '密码不能含空格' }
+        if ([string]$body.gslt -and [string]$body.gslt -ne 'none' -and [string]$body.gslt -notmatch '^[A-Fa-f0-9]{16,64}$') { throw 'GSLT 格式不像十六进制令牌,已拒绝写入' }
+        if ([string]$body.owner -and [string]$body.owner -notmatch '^\d{17}$') { throw 'Owner 必须是 17 位 Steam64ID' }
+        if ([int]$body.cycle -lt 60 -or [int]$body.cycle -gt 86400) { throw '昼夜周期需为 60-86400 秒' }
+        if ($null -ne $body.loot -and ([double]$body.loot -lt 0 -or [double]$body.loot -gt 1)) { throw '掉落倍率需为 0-1' }
+        if ($null -ne $body.zombie -and ([double]$body.zombie -lt 0 -or [double]$body.zombie -gt 10)) { throw '僵尸参数需为 0-10' }
+        # 先写高级配置(失败则整体中止),再写 Commands.dat(自带备份)
+        Save-GameplayValues $cfg $inst.id $body.loot $body.zombie
+        $values = @{
+            Name = [string]$body.name; Map = [string]$body.map; MaxPlayers = [string][int]$body.maxPlayers
+            Mode = [string]$body.mode; Port = [string][int]$body.port; Perspective = [string]$body.perspective
+            PvE = $(if ($body.pve) { '__FLAG__' } else { '' }); Cheats = $(if ($body.cheats) { '__FLAG__' } else { '' })
+            Cycle = [string][int]$body.cycle
+        }
+        if ([string]$body.owner) { $values['Owner'] = [string]$body.owner }
+        if ([string]$body.password -eq 'none') { $values['Password'] = '' } elseif ([string]$body.password) { $values['Password'] = [string]$body.password }
+        if ([string]$body.gslt -eq 'none') { $values['GSLT'] = '' } elseif ([string]$body.gslt) { $values['GSLT'] = [string]$body.gslt }
+        $inst.port = [int]$body.port
+        $inst | Add-Member -NotePropertyName difficultyNote -NotePropertyValue ([string]$body.mode) -Force
+        Save-Config $cfg
+        Write-Commands $cfg $inst.id $values
+        Send-WebJson $Context 200 ([ordered]@{ ok = $true; message = '配置已保存(旧配置已自动备份),重启服务器后完全生效' }); return
+    }
+    if ($Path -eq '/api/workshop') {
+        Ensure-InstanceConfig $cfg $inst
+        $ids = @(Read-WorkshopIds $cfg $inst.id); $notes = Read-WorkshopNotes $cfg $inst.id
+        $op = [string]$body.op
+        if ($op -eq 'add') {
+            $found = @()
+            foreach ($m in [regex]::Matches([string]$body.text, '(?:[?&]id=)?(\d{1,19})(?!\d)')) { $found += $m.Groups[1].Value }
+            if ($found.Count -eq 0) { throw '没识别出 Workshop ID' }
+            foreach ($id in $found) { if ($ids -notcontains $id) { $ids += $id } }
+            Write-WorkshopIds $cfg $inst.id $ids
+            Send-WebJson $Context 200 ([ordered]@{ ok = $true; message = "已写入 WorkshopDownloadConfig.json,共 $($ids.Count) 个模组,重启后下载" }); return
+        }
+        if ($op -eq 'remove') {
+            $ids = @($ids | Where-Object { $_ -ne [string]$body.id }); $notes.Remove([string]$body.id)
+            Write-WorkshopIds $cfg $inst.id $ids; Save-WorkshopNotes $cfg $inst.id $notes
+            Send-WebJson $Context 200 ([ordered]@{ ok = $true; message = '已删除模组 ID' }); return
+        }
+        if ($op -eq 'note') { $notes[[string]$body.id] = [string]$body.note; Save-WorkshopNotes $cfg $inst.id $notes; Send-WebJson $Context 200 ([ordered]@{ ok = $true; message = '备注已保存' }); return }
+        if ($op -eq 'import') {
+            try { $obj = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([string]$body.code)) | ConvertFrom-Json }
+            catch { throw '合集码解析失败' }
+            foreach ($item in @($obj.items)) {
+                $id = [string]$item.id
+                if ($id -notmatch '^\d{1,19}$') { throw "合集码含不合法 ID: $id" }
+                if ($ids -notcontains $id) { $ids += $id }
+                if ($item.note) { $notes[$id] = [string]$item.note }
+            }
+            Write-WorkshopIds $cfg $inst.id $ids; Save-WorkshopNotes $cfg $inst.id $notes
+            Send-WebJson $Context 200 ([ordered]@{ ok = $true; message = "合集导入完成,共 $($ids.Count) 个模组" }); return
+        }
+        throw "未知 workshop op: $op"
+    }
+    if ($Path -eq '/api/players') {
+        $steamId = [string]$body.id
+        if ($steamId -notmatch '^\d{17}$') { throw 'Steam64ID 必须是 17 位数字' }
+        $serverDir = Join-Path (Get-InstanceDir $cfg $inst.id) 'Server'
+        $op = [string]$body.op
+        if ($op -eq 'admin') { $msg = Edit-IdListFile (Join-Path $serverDir 'Adminlist.dat') $steamId $true; Send-WebJson $Context 200 ([ordered]@{ ok = $true; message = "管理员 $msg" }); return }
+        if ($op -eq 'unadmin') { $msg = Edit-IdListFile (Join-Path $serverDir 'Adminlist.dat') $steamId $false; Send-WebJson $Context 200 ([ordered]@{ ok = $true; message = "取消管理员 $msg" }); return }
+        if ($op -eq 'whitelist') {
+            $msg = Edit-IdListFile (Join-Path $serverDir 'Whitelist.dat') $steamId $true
+            Write-Commands $cfg $inst.id @{ Whitelisted = '__FLAG__' }
+            Send-WebJson $Context 200 ([ordered]@{ ok = $true; message = "白名单 $msg;已写入 Whitelisted 开关" }); return
+        }
+        if ($op -eq 'unwhitelist') { $msg = Edit-IdListFile (Join-Path $serverDir 'Whitelist.dat') $steamId $false; Send-WebJson $Context 200 ([ordered]@{ ok = $true; message = "移出白名单 $msg" }); return }
+        if ($op -eq 'unban') { $msg = Edit-IdListFile (Join-Path $serverDir 'Blacklist.dat') $steamId $false; Send-WebJson $Context 200 ([ordered]@{ ok = $true; message = "解封 $msg" }); return }
+        if ($op -eq 'kick' -or $op -eq 'ban') {
+            $reason = ([string]$body.reason) -replace '[\r\n/]', ' '
+            $cmd = if ($op -eq 'kick') { "kick $steamId/$reason" } else { "ban $steamId/$reason" }
+            Send-WebJson $Context 501 ([ordered]@{ ok = $false; error = "踢出/封禁是运行时控制台命令,工具拿不到服务器标准输入,无法代发。请切到服务器窗口输入: $cmd" }); return
+        }
+        throw "未知 players op: $op"
+    }
+    Send-WebJson $Context 404 ([ordered]@{ ok = $false; error = '未知 API 路径' })
+}
+function Invoke-WebUI {
+    param($Cfg)
+    $indexPath = Join-Path (Join-Path $script:Root 'web') 'index.html'
+    if (-not (Test-Path -LiteralPath $indexPath)) { Show-PilotError 'USP999' "未找到 web\index.html,请确认文件完整"; return $false }
+    $token = New-WebToken
+    $listener = $null; $port = 0
+    for ($attempt = 0; $attempt -lt 10 -and $null -eq $listener; $attempt++) {
+        $tcp = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 0)
+        try {
+            $tcp.Start(); $port = $tcp.LocalEndpoint.Port; $tcp.Stop()
+            $candidate = New-Object System.Net.HttpListener
+            $candidate.Prefixes.Add("http://127.0.0.1:$port/")
+            $candidate.Start(); $listener = $candidate
+        } catch { try { $tcp.Stop() } catch { } }
+    }
+    if ($null -eq $listener) { Show-PilotError 'USP999' '本地 Web 控制台启动失败:无法绑定 127.0.0.1 随机端口'; return $false }
+    $url = "http://127.0.0.1:$port/?token=$token"
+    Write-Title 'UnturnedServerPilot Web 指挥台'
+    Write-Host "已启动(仅本机 127.0.0.1,带一次性 Token): $url" -ForegroundColor Green
+    Write-Host '关闭此窗口即停止 Web 控制台(不影响游戏服务器)。不要把带 Token 的链接发给别人。' -ForegroundColor Yellow
+    Write-PilotLog "WebUI started on 127.0.0.1:$port"
+    try { Start-Process $url | Out-Null } catch { Write-Warn2 '自动打开浏览器失败,请手动复制上面链接到浏览器' }
+    try {
+        while ($listener.IsListening) {
+            $context = $listener.GetContext()
+            try {
+                $req = $context.Request
+                $given = $req.Headers['X-Pilot-Token']
+                if (-not $given) { $given = $req.QueryString['token'] }
+                if ($given -ne $token) { Send-WebJson $context 401 ([ordered]@{ ok = $false; error = 'Token 不正确或已失效,请从工具重新打开 Web 指挥台' }); continue }
+                $path = $req.Url.AbsolutePath
+                if ($path -eq '/' -or $path -eq '/index.html') {
+                    if ($req.HttpMethod -ne 'GET') { Send-WebJson $context 405 ([ordered]@{ ok = $false; error = '只支持 GET' }); continue }
+                    $buf = [System.IO.File]::ReadAllBytes($indexPath)
+                    $context.Response.ContentType = 'text/html; charset=utf-8'
+                    $context.Response.ContentLength64 = $buf.Length
+                    $context.Response.OutputStream.Write($buf, 0, $buf.Length)
+                    $context.Response.OutputStream.Close()
+                    continue
+                }
+                if ($path.StartsWith('/api/')) { Invoke-WebApi $context $path; continue }
+                Send-WebJson $context 404 ([ordered]@{ ok = $false; error = '未知路径' })
+            } catch {
+                try { Send-WebJson $context 500 ([ordered]@{ ok = $false; error = $_.Exception.Message }) } catch { }
+            }
+        }
+    } finally {
+        try { $listener.Stop() } catch { }
+        try { $listener.Close() } catch { }
+    }
+    return $true
 }
 
 # ---------------- 入口(顶层统一中文报错,失败 exit 1,bat/GUI/计划任务可感知,S4) ----------------
@@ -1870,12 +2394,14 @@ try {
             'Menu' { $actionResult = Invoke-MainMenu $cfg }
             'Start' { $actionResult = Start-Server $cfg; if ($actionResult) { Start-CrashMonitor $cfg } }
             'Stop' { $actionResult = Stop-Server $cfg }
+            'Restart' { $actionResult = Restart-Server $cfg; if ($actionResult) { Start-CrashMonitor $cfg } }
             'Backup' { $actionResult = Invoke-Backup $cfg '计划任务/命令行' }
             'Monitor' { $actionResult = Invoke-MonitorLoop $cfg }
             'Precheck' { $actionResult = Invoke-Precheck $cfg }
             'CopyJoinInfo' { $actionResult = Copy-JoinInfo $cfg }
+            'WebUI' { $actionResult = Invoke-WebUI $cfg }
             default {
-                Show-PilotError 'USP008' "未知 Action: $Action(可用 OneClick/Menu/Start/Stop/Backup/Monitor/Precheck/CopyJoinInfo)"
+                Show-PilotError 'USP008' "未知 Action: $Action(可用 OneClick/Menu/Start/Stop/Backup/Monitor/Precheck/CopyJoinInfo/WebUI)"
                 $actionResult = $false
             }
         }

@@ -54,7 +54,7 @@ namespace UnturnedServerPilot
         {
             SuspendLayout();
             rootDir = AppDomain.CurrentDomain.BaseDirectory;
-            Text = "UnturnedServerPilot - Unturned 一键开服";
+            Text = "UnturnedServerPilot v2.0.0 - 现代开服指挥台";
             Width = 860;
             Height = 620;
             MinimumSize = new Size(720, 520);
@@ -73,7 +73,7 @@ namespace UnturnedServerPilot
             Controls.Add(title);
 
             Label subtitle = new Label();
-            subtitle.Text = "双击一键下载 + 启动 · 朋友联机零端口转发(LAN + Server Code)";
+            subtitle.Text = "轻量启动壳:打开 Web 指挥台,或用下方紧急启停 · 朋友联机零端口转发";
             subtitle.ForeColor = Gray;
             subtitle.SetBounds(26, 54, 640, 22);
             Controls.Add(subtitle);
@@ -122,9 +122,12 @@ namespace UnturnedServerPilot
             AddButton("打开工具目录", x + 260, y, false, delegate { OpenFolder(rootDir); });
             AddButton("备份目录", x + 440, y, false, delegate { OpenFolder(Path.Combine(rootDir, "backups")); });
             AddButton("日志目录", x + 610, y, false, delegate { OpenFolder(Path.Combine(rootDir, "logs")); });
+            y += 58;
+            AddButton("打开 Web 指挥台", x, y, true, delegate { LaunchWebUI(); });
+            AddButton("复制 Server Code", x + 260, y, false, delegate { RunPilot("CopyJoinInfo", "复制 Server Code"); });
 
             Label hint = new Label();
-            hint.Text = "提示: 配置向导/模组/插件/备份回档等全部功能在「管理面板」里;安全停止需你去服务器窗口输入 save 再 shutdown,工具会等待确认。";
+            hint.Text = "提示: Web 指挥台仅监听本机 127.0.0.1 并带一次性 Token;安全停止需去服务器窗口输入 save 再 shutdown。";
             hint.ForeColor = Gray;
             hint.SetBounds(26, y + 56, 790, 22);
             hint.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
@@ -138,7 +141,7 @@ namespace UnturnedServerPilot
             logBox.ForeColor = TextMain;
             logBox.BorderStyle = BorderStyle.None;
             logBox.Font = new Font("Consolas", 9.5F);
-            logBox.SetBounds(26, y + 86, 790, 186);
+            logBox.SetBounds(26, y + 86, 790, 128);
             logBox.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
             Controls.Add(logBox);
             AppendLog("就绪。点「一键开服」开始:预检 -> 下载 SteamCMD -> 下载服务器 -> 启动。");
@@ -400,6 +403,33 @@ namespace UnturnedServerPilot
                 }
             }
             catch { }
+        }
+
+
+        private void LaunchWebUI()
+        {
+            string script = Path.Combine(rootDir, "pilot.ps1");
+            if (!File.Exists(script) || !File.Exists(Path.Combine(rootDir, "web\\index.html")))
+            {
+                MessageBox.Show("找不到 pilot.ps1 或 web\\index.html,请确认文件完整。", "启动失败",
+                    MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return;
+            }
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo();
+                psi.FileName = "powershell.exe";
+                psi.Arguments = "-NoProfile -ExecutionPolicy Bypass -File \"" + script + "\" -Action WebUI";
+                psi.WorkingDirectory = rootDir;
+                psi.UseShellExecute = true;
+                using (Process started = Process.Start(psi)) { }
+                AppendLog("Web 指挥台已启动,浏览器会自动打开(仅本机,带一次性 Token)。关闭那个 PowerShell 窗口即停止 Web 控制台,不影响游戏服务器。");
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show("启动 Web 指挥台失败: " + ex.Message, "启动失败",
+                    MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
         }
 
         private void OpenBat(string name)

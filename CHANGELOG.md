@@ -1,0 +1,27 @@
+# Changelog
+
+## v1.0.1 - 2026-12-10
+
+审查修复版（安全与可靠性）：
+
+- 配置与路径：`pilot.json` 加载逐项校验实例 id/端口/类型，不合法拒绝；实例目录中央断言；路径包含判断补尾部反斜杠并实际用于删除/备份/回档/克隆；空实例自动建默认、补缺字段、删最后实例自动建默认、端口以 Commands.dat 校准、向导写失败回滚内存。
+- 下载：默认只用官方源，镜像须显式 opt-in（`allowMirrors` 默认关）；解压后验 `steamcmd.exe` Valve Authenticode 签名再运行（手动 zip 同样验），坏 zip 隔离改名重下；curl 强制 https/重定向 https；换源丢弃残片不跨源续传；镜像 URL 严格校验；SteamCMD 成功以 Unturned.exe 存在+大小判定，下载/更新带超时。
+- 脱敏与密钥：诊断报告脱敏 Server Code、任意位置 token/password、所有盘符 Users 路径、IP、Steam64ID；密码/GSLT 掩码输入；Commands.dat.bak 保留上限清理；克隆/导出生成前警告含密码/GSLT；.gitignore 启用 pilot.json 与 release/，打包用模板配置。
+- 退出码与非交互：入口失败 `exit 1` 并传播 Action 结果（bat/GUI/计划任务可感知）；新增 `-NonInteractive`，GUI 调用传之，确认走默认/报错不卡死；GUI 关闭终止子进程树、日志上限、Process Dispose。
+- 进程与监控：按实例 PID 文件（PID+路径+启动时间）/命令行匹配识别，只停当前实例；崩溃拉起指数退避+10 分钟 5 次上限+单例锁+手动停服标记不拉起；启动就绪轮询 `Loading level: 100%`；安全停服预期文案明确。
+- 备份/模组：备份文件名精确匹配、保留下限 1、回档临时目录校验条目穿越后整体替换、自动备份失败中止；Workshop ID 限 19 位并 TryParse；Internet 启动前查 Login_Token；TLS 1.2 强制、计划任务时间校验、防火墙查退出码并限定 program。
+
+已知边界：仍未在真实 Windows 机器实机验证全流程（静态验证通过，见 README）。
+
+## v1.0.0 - 2026-12-10
+
+首个版本。
+
+- 一键开服：预检 → SteamCMD 下载（重试/断点续传/源测速切换）→ 服务器下载（AppID 1110390）→ 默认配置 → 启动 → 显示加入方式。
+- 管理面板：多实例、配置向导、Workshop 模组、Rocket/插件、备份回档、更新修复、日志诊断、加入信息、防火墙、定时备份、崩溃拉起、性能监控、FAQ。
+- 国内下载优化：Steam 官方 CDN（国内节点）+ 短测速择优 + 可配置镜像 + 手动下载兜底。
+- 全中文报错与错误码对照表；窗口不闪退。
+- C# WinForms 图形界面源码（深色主题）+ build.bat 一键编译。
+- GitHub 就绪：README、Issue 模板、打包脚本（ZIP + SHA256）。
+
+已知边界：尚未在真实 Windows 机器实机验证全流程；难度不写入 Commands.dat（待实机确认官方写法）。

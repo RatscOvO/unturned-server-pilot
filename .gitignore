@@ -1,0 +1,16 @@
+# 下载/生成的服务器文件,绝不提交游戏本体
+steamcmd/
+steamcmd.zip
+U3DS/
+backups/
+logs/
+diagnostics/
+*.exe
+# 本地配置含实例信息,不提交(打包脚本用模板生成 pilot.json)
+pilot.json
+release/
+run/
+steamcmd-extract-tmp/
+*.bad-*
+*.bak-*
+.write-probe.tmp

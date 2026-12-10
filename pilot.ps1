@@ -1,0 +1,1856 @@
+﻿<#
+UnturnedServerPilot v1.0.1 - Unturned 专用服务器一键开服工具
+PowerShell 5.1 (Windows 10/11 自带), 零依赖.
+用法: 双击 一键开服.bat / 管理面板.bat; 或 powershell -File pilot.ps1 -Action Menu
+说明: 本工具不分发游戏本体; 服务器文件由 SteamCMD 从 Steam 官方 CDN 下载 (AppID 1110390).
+#>
+param(
+    [string]$Action = 'Menu',
+    [string]$InstanceId = '',
+    [switch]$NonInteractive
+)
+$ErrorActionPreference = 'Stop'
+$script:NonInteractive = [bool]$NonInteractive
+$script:Version = '1.0.1'
+# 强制 TLS 1.2(旧系统默认可能协商低版本被 CDN 拒绝)
+try { [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12 } catch { }
+try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
+$script:Root = Split-Path -Parent $MyInvocation.MyCommand.Path
+$script:ConfigPath = Join-Path $script:Root 'pilot.json'
+$script:LogDir = Join-Path $script:Root 'logs'
+$script:LogFile = Join-Path $script:LogDir ('pilot-' + (Get-Date -Format 'yyyyMMdd') + '.log')
+$script:AppId = '1110390'
+$script:SteamCmdOfficialUrl = 'https://steamcdn-a.akamaihd.net/client/installer/steamcmd.zip'
+
+# ---------------- 错误码对照 (详见 docs/错误码对照表.md) ----------------
+$script:ErrorMap = @{
+    'USP001' = '环境预检失败|磁盘空间不足或路径不可写|清理磁盘(建议预留10GB以上),或把工具移到可写目录后重试'
+    'USP002' = '网络连通性失败|校园网/代理/防火墙拦截,或 Steam CDN 暂时不可达|检查网络;换网络或开代理后重试;也可手动下载 steamcmd.zip 放到 steamcmd 目录旁再运行'
+    'USP003' = 'SteamCMD 下载失败|网络中断或源不可用(默认只用官方源)|工具会自动重试;仍失败请按提示手动下载官方 zip 放入指定目录'
+    'USP004' = 'SteamCMD 解压/签名校验失败|zip 损坏,或 steamcmd.exe 不是 Valve 有效签名(可能被篡改)|坏 zip 已隔离改名,工具会重新从官方源下载;切勿运行签名无效的 steamcmd.exe'
+    'USP005' = '服务器文件下载/更新失败|SteamCMD 中断、磁盘不足或网络问题|确认磁盘空间后重试;菜单里可用"修复验证(validate)";查看 steamcmd 输出'
+    'USP006' = '端口被占用|已有服务器或其他程序占用该 UDP 端口|换一个端口(工具可自动分配),或关闭占用程序'
+    'USP007' = '配置写入失败|文件被占用、只读或服务器正在运行|先安全停服,关闭占用文件的程序后重试;原配置已自动备份'
+    'USP008' = '输入不合法|ServerID/Workshop ID/Steam64ID 格式不对|按提示格式重新输入(见使用说明)'
+    'USP009' = '服务器启动失败|服务器文件不完整或配置错误|先用菜单"更新/修复服务器",再看日志诊断'
+    'USP010' = '安全停服超时|服务器控制台未响应 shutdown|到服务器窗口手动输入 save 再 shutdown;确认无玩家后再考虑强制结束'
+    'USP011' = '备份/回档失败|磁盘不足或文件被占用|停服后重试,清理旧备份释放空间'
+    'USP012' = 'Rocket/插件操作失败|Extras/Rocket.Unturned 不存在或文件被占用|先更新服务器文件确认 Extras 存在;停服后重试'
+    'USP013' = '需要管理员权限|防火墙等操作需要提权|在弹出的 UAC 窗口点"是";普通开服不需要管理员'
+    'USP014' = '路径安全检查未通过|目标不在工具目录内,已拒绝以防误删|只操作工具目录内的实例/备份'
+    'USP015' = '未找到服务器进程/日志|服务器未运行或尚未首次启动|先启动一次服务器生成日志;确认实例选择正确'
+    'USP999' = '未知错误|见下方原始信息|导出诊断报告后到 GitHub 提 Issue(报告已自动脱敏)'
+}
+
+function Write-PilotLog {
+    param([string]$Message)
+    try {
+        if (-not (Test-Path -LiteralPath $script:LogDir)) { New-Item -ItemType Directory -Path $script:LogDir -Force | Out-Null }
+        $line = '[{0}] {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Message
+        Add-Content -LiteralPath $script:LogFile -Value $line -Encoding UTF8
+    } catch { }
+}
+function Write-Title { param([string]$Text) Write-Host ''; Write-Host ('=' * 60) -ForegroundColor Cyan; Write-Host "  $Text" -ForegroundColor Cyan; Write-Host ('=' * 60) -ForegroundColor Cyan }
+function Write-Ok { param([string]$Text) Write-Host "[成功] $Text" -ForegroundColor Green; Write-PilotLog "OK: $Text" }
+function Write-Info { param([string]$Text) Write-Host "[信息] $Text" -ForegroundColor Gray; Write-PilotLog "INFO: $Text" }
+function Write-Warn2 { param([string]$Text) Write-Host "[注意] $Text" -ForegroundColor Yellow; Write-PilotLog "WARN: $Text" }
+function Show-PilotError {
+    param([string]$Code, [string]$Detail = '')
+    if (-not $script:ErrorMap.ContainsKey($Code)) { $Code = 'USP999' }
+    $parts = $script:ErrorMap[$Code] -split '\|'
+    Write-Host ''
+    Write-Host ("[失败 {0}] {1}" -f $Code, $parts[0]) -ForegroundColor Red
+    Write-Host ("  可能原因: {0}" -f $parts[1]) -ForegroundColor Yellow
+    Write-Host ("  怎么解决: {0}" -f $parts[2]) -ForegroundColor Green
+    if ($Detail) { Write-Host ("  原始信息: {0}" -f $Detail) -ForegroundColor DarkGray }
+    Write-Host ("  日志位置: {0}" -f $script:LogFile) -ForegroundColor Gray
+    Write-Host '  仍解决不了: 管理面板 -> 诊断报告导出,带上报告去 GitHub 提 Issue。' -ForegroundColor Gray
+    Write-PilotLog "ERROR $Code $($parts[0]) $Detail"
+}
+function Read-PilotInput {
+    # 所有普通输入统一走这里:非交互模式有默认值用默认值,无默认值报错返回,绝不卡死等待
+    param([string]$Prompt, [string]$Default)
+    if ($script:NonInteractive) {
+        if ($PSBoundParameters.ContainsKey('Default')) {
+            Write-PilotLog "NonInteractive input '$Prompt' -> default"
+            return $Default
+        }
+        throw "非交互模式(-NonInteractive)需要人工输入[$Prompt],已中止,不会卡住等待。请改用管理面板操作,或去掉 -NonInteractive。"
+    }
+    return (Read-Host $Prompt)
+}
+function Read-YesNo {
+    param([string]$Prompt, [bool]$DefaultYes = $false)
+    if ($script:NonInteractive) {
+        Write-PilotLog "NonInteractive confirm '$Prompt' -> default $DefaultYes"
+        Write-Info "非交互模式:[$Prompt] 按默认处理($DefaultYes)"
+        return $DefaultYes
+    }
+    $suffix = if ($DefaultYes) { '[Y/n]' } else { '[y/N]' }
+    $answer = Read-Host "$Prompt $suffix"
+    if ([string]::IsNullOrWhiteSpace($answer)) { return $DefaultYes }
+    return ($answer -match '^(y|yes)$')
+}
+function Read-SecretText {
+    # 密码/GSLT 掩码输入(-AsSecureString),不回显、不写日志
+    param([string]$Prompt)
+    if ($script:NonInteractive) { throw "非交互模式不能输入密码/GSLT[$Prompt],已中止。请在管理面板里交互设置。" }
+    $secure = Read-Host $Prompt -AsSecureString
+    $bstr = [System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
+    try { return [System.Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr) }
+    finally { [System.Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
+}
+function Pause-Return {
+    if ($script:NonInteractive) { return }
+    Read-Host '按回车返回' | Out-Null
+}
+
+# ---------------- 配置 pilot.json ----------------
+function Get-DefaultConfig {
+    return [ordered]@{
+        version = '1.0.1'
+        u3dsPath = ''            # 空 = 工具目录下 U3DS; 导入已有服务器时填其路径
+        currentInstance = 'MyServer'
+        downloadSource = 'Official'  # 默认只用官方源;Auto/Manual 仅在 allowMirrors=true(显式 opt-in)时生效
+        allowMirrors = $false        # 镜像开关,默认关;开启后仍需验 steamcmd.exe 的 Valve 签名
+        mirrors = @()                # 合法公开文件的可配置镜像列表(默认空); 例: https://ghproxy.example/ 前缀类镜像自行添加
+        backupKeep = 5
+        autoRestartOnCrash = $false
+        instances = @(
+            [ordered]@{ id = 'MyServer'; port = 27015; internet = $false; difficultyNote = 'Normal' }
+        )
+    }
+}
+function Test-MirrorUrl {
+    # 镜像 URL 严格校验:[Uri] 解析 + https + 拒绝空白/引号/控制字符/用户信息
+    param([string]$Url)
+    if ([string]::IsNullOrWhiteSpace($Url)) { return $false }
+    if ($Url -match '[\s"''`<>\\]') { return $false }
+    foreach ($ch in $Url.ToCharArray()) { if ([int]$ch -lt 32 -or [int]$ch -eq 127) { return $false } }
+    $uri = $null
+    if (-not [System.Uri]::TryCreate($Url, [System.UriKind]::Absolute, [ref]$uri)) { return $false }
+    if ($uri.Scheme -ne 'https') { return $false }
+    if ([string]::IsNullOrWhiteSpace($uri.Host)) { return $false }
+    if ($uri.UserInfo) { return $false }
+    return $true
+}
+function Assert-ConfigValid {
+    # pilot.json 逐项校验:类型/实例 id/端口不合法直接拒绝加载并提示修正(S1)
+    param($Cfg)
+    $problems = @()
+    foreach ($key in @('version', 'u3dsPath', 'currentInstance', 'downloadSource')) {
+        if ($Cfg.$key -isnot [string]) { $problems += "$key 必须是字符串" }
+    }
+    if (@('Official', 'Auto', 'Manual') -notcontains $Cfg.downloadSource) { $problems += "downloadSource 只能是 Official/Auto/Manual" }
+    foreach ($key in @('allowMirrors', 'autoRestartOnCrash')) {
+        if ($Cfg.$key -isnot [bool]) { $problems += "$key 必须是布尔值(true/false)" }
+    }
+    if (-not ($Cfg.backupKeep -is [int] -or $Cfg.backupKeep -is [long])) { $problems += 'backupKeep 必须是整数' }
+    if ($Cfg.mirrors -is [string] -or $null -eq $Cfg.mirrors) { $problems += 'mirrors 必须是字符串数组' }
+    else {
+        foreach ($m in @($Cfg.mirrors)) {
+            if ($m -isnot [string] -or -not (Test-MirrorUrl $m)) { $problems += "mirrors 含不合法 URL(须 https 且无空白/引号/控制字符): $m" }
+        }
+    }
+    $seenIds = @{}; $seenPorts = @{}
+    $idx = 0
+    foreach ($inst in @($Cfg.instances)) {
+        $idx++
+        if ($null -eq $inst -or $inst -isnot [pscustomobject]) { $problems += "instances[$idx] 必须是对象"; continue }
+        if ($inst.id -isnot [string] -or $inst.id -notmatch '^[A-Za-z0-9_-]+$' -or $inst.id.Length -gt 32) {
+            $problems += "instances[$idx].id 不合法(只允许字母/数字/-/_ ,1-32 位): $($inst.id)"
+        } elseif ($seenIds.ContainsKey($inst.id)) { $problems += "实例 id 重复: $($inst.id)" }
+        else { $seenIds[$inst.id] = $true }
+        if (-not ($inst.port -is [int] -or $inst.port -is [long]) -or [int]$inst.port -lt 1024 -or [int]$inst.port -gt 65534) {
+            $problems += "instances[$idx].port 不合法(1024-65534 整数): $($inst.port)"
+        } else {
+            foreach ($pp in @([int]$inst.port, ([int]$inst.port + 1))) {
+                if ($seenPorts.ContainsKey($pp)) { $problems += "端口冲突: $pp 被多个实例占用" }
+                $seenPorts[$pp] = $true
+            }
+        }
+        if ($inst.internet -isnot [bool]) { $problems += "instances[$idx].internet 必须是布尔值" }
+        if ($inst.difficultyNote -isnot [string]) { $problems += "instances[$idx].difficultyNote 必须是字符串" }
+    }
+    if ($problems.Count -gt 0) {
+        $detail = ($problems -join '; ')
+        Show-PilotError 'USP008' "pilot.json 校验失败,已拒绝加载(不会用坏配置继续): $detail。请修正 pilot.json 后重试,或删除它让工具重建默认配置。"
+        throw "pilot.json 校验失败: $detail"
+    }
+}
+function Normalize-Config {
+    # 配置规范化(H4):补缺字段、空实例建默认、currentInstance 校正、镜像未 opt-in 强制官方
+    # 返回是否有改动(需要回写)
+    param($Cfg)
+    $changed = $false
+    $defaults = Get-DefaultConfig
+    foreach ($key in $defaults.Keys) {
+        if ($Cfg.PSObject.Properties.Name -notcontains $key) {
+            $val = $defaults[$key]
+            if ($key -eq 'instances') { $val = @() }
+            $Cfg | Add-Member -NotePropertyName $key -NotePropertyValue $val -Force
+            $changed = $true
+        }
+    }
+    if ($Cfg.instances -is [string]) {
+        Show-PilotError 'USP008' 'pilot.json 的 instances 必须是数组,已拒绝加载'
+        throw 'pilot.json instances 类型错误'
+    }
+    $instList = @($Cfg.instances | Where-Object { $null -ne $_ })
+    if ($instList.Count -eq 0) {
+        Write-Warn2 'pilot.json 没有实例,自动创建默认实例 MyServer'
+        $instList = @([pscustomobject]@{ id = 'MyServer'; port = 27015; internet = $false; difficultyNote = 'Normal' })
+        $changed = $true
+    }
+    foreach ($inst in $instList) {
+        if ($null -ne $inst -and $inst -is [pscustomobject]) {
+            if ($inst.PSObject.Properties.Name -notcontains 'port') { $inst | Add-Member -NotePropertyName port -NotePropertyValue 27015 -Force; $changed = $true }
+            if ($inst.PSObject.Properties.Name -notcontains 'internet') { $inst | Add-Member -NotePropertyName internet -NotePropertyValue $false -Force; $changed = $true }
+            if ($inst.PSObject.Properties.Name -notcontains 'difficultyNote') { $inst | Add-Member -NotePropertyName difficultyNote -NotePropertyValue 'Normal' -Force; $changed = $true }
+        }
+    }
+    $Cfg.instances = $instList
+    $ids = @($instList | ForEach-Object { $_.id })
+    if ($Cfg.currentInstance -is [string] -and $ids -notcontains $Cfg.currentInstance) {
+        if ($Cfg.currentInstance) { Write-Warn2 "currentInstance [$($Cfg.currentInstance)] 不存在,已校正为 $($ids[0])" }
+        $Cfg.currentInstance = $ids[0]; $changed = $true
+    }
+    if (($Cfg.backupKeep -is [int] -or $Cfg.backupKeep -is [long])) {
+        if ([int]$Cfg.backupKeep -lt 1) { $Cfg.backupKeep = 1; $changed = $true; Write-Warn2 'backupKeep 下限为 1,已校正' }
+        if ([int]$Cfg.backupKeep -gt 100) { $Cfg.backupKeep = 100; $changed = $true }
+    }
+    # 镜像未显式 opt-in 时一律只用官方源(S2;含旧版 Auto 配置迁移)
+    if ($Cfg.allowMirrors -eq $false -and $Cfg.downloadSource -is [string] -and $Cfg.downloadSource -ne 'Official') {
+        Write-Warn2 '镜像未开启(allowMirrors=false),下载源已强制为 Official 官方源'
+        $Cfg.downloadSource = 'Official'; $changed = $true
+    }
+    if ($Cfg.version -is [string] -and $Cfg.version -ne $script:Version) { $Cfg.version = $script:Version; $changed = $true }
+    return $changed
+}
+function Sync-InstancePortsFromCommands {
+    # 端口以 Commands.dat 为准校准 pilot.json(H4),返回是否有改动
+    param($Cfg)
+    $changed = $false
+    foreach ($inst in @($Cfg.instances)) {
+        try {
+            $cmdPath = Get-CommandsPath $Cfg $inst.id
+            if (Test-Path -LiteralPath $cmdPath) {
+                $cmds = Read-Commands $cmdPath
+                if ($cmds.Map['Port'] -match '^\d+$') {
+                    $p = [int]$cmds.Map['Port']
+                    if ($p -ge 1024 -and $p -le 65534 -and $p -ne [int]$inst.port) {
+                        Write-Warn2 "实例 $($inst.id) 端口以 Commands.dat 为准校准: $($inst.port) -> $p"
+                        $inst.port = $p; $changed = $true
+                    }
+                }
+            }
+        } catch { Write-Warn2 "校准实例 $($inst.id) 端口失败(不影响继续): $($_.Exception.Message)" }
+    }
+    return $changed
+}
+function Load-Config {
+    $cfg = $null
+    if (Test-Path -LiteralPath $script:ConfigPath) {
+        try {
+            $cfg = Get-Content -LiteralPath $script:ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        } catch {
+            Show-PilotError 'USP007' "pilot.json 解析失败,已备份损坏文件并重建默认配置: $($_.Exception.Message)"
+            Copy-Item -LiteralPath $script:ConfigPath -Destination ($script:ConfigPath + '.broken-' + (Get-Date -Format 'yyyyMMddHHmmss')) -Force
+            $cfg = $null
+        }
+    }
+    if ($null -eq $cfg) {
+        $def = Get-DefaultConfig
+        $cfg = ($def | ConvertTo-Json -Depth 6 | ConvertFrom-Json)
+        Save-Config $cfg
+        return $cfg
+    }
+    if ($cfg -isnot [pscustomobject]) {
+        Show-PilotError 'USP008' 'pilot.json 根节点必须是对象,已拒绝加载'
+        throw 'pilot.json 根节点类型错误'
+    }
+    $changed = Normalize-Config $cfg
+    Assert-ConfigValid $cfg
+    if (Sync-InstancePortsFromCommands $cfg) { $changed = $true }
+    if ($changed) { Save-Config $cfg }
+    return $cfg
+}
+function Save-Config {
+    param($Cfg)
+    $tmp = $script:ConfigPath + '.tmp'
+    ($Cfg | ConvertTo-Json -Depth 6) | Set-Content -LiteralPath $tmp -Encoding UTF8
+    Move-Item -LiteralPath $tmp -Destination $script:ConfigPath -Force
+}
+function Get-U3dsPath {
+    param($Cfg)
+    if ($Cfg.u3dsPath -and (Test-Path -LiteralPath $Cfg.u3dsPath)) { return $Cfg.u3dsPath }
+    return (Join-Path $script:Root 'U3DS')
+}
+function Get-SteamCmdDir { return (Join-Path $script:Root 'steamcmd') }
+function Get-Instance {
+    param($Cfg, [string]$Id)
+    foreach ($inst in @($Cfg.instances)) { if ($inst.id -eq $Id) { return $inst } }
+    return $null
+}
+function Get-CurrentInstance {
+    param($Cfg)
+    $inst = Get-Instance $Cfg $Cfg.currentInstance
+    if ($null -eq $inst -and @($Cfg.instances).Count -gt 0) { $inst = @($Cfg.instances)[0]; $Cfg.currentInstance = $inst.id; try { Save-Config $Cfg } catch { } }
+    return $inst
+}
+function Test-ValidServerId { param([string]$Id) return ($Id -match '^[A-Za-z0-9_-]+$' -and $Id.Length -le 32) }
+function Test-PathInsideRoot {
+    # 路径包含判断:根路径补尾部反斜杠,防 C:\tool-evil 冒充 C:\tool 内(S1)
+    param([string]$Path, [string]$Root = $script:Root, [switch]$AllowEqual)
+    if ([string]::IsNullOrWhiteSpace($Path) -or [string]::IsNullOrWhiteSpace($Root)) { return $false }
+    $full = [System.IO.Path]::GetFullPath($Path).TrimEnd('\')
+    $rootFull = [System.IO.Path]::GetFullPath($Root).TrimEnd('\')
+    if ($full.Equals($rootFull, [System.StringComparison]::OrdinalIgnoreCase)) { return [bool]$AllowEqual }
+    return $full.StartsWith($rootFull + '\', [System.StringComparison]::OrdinalIgnoreCase)
+}
+function Get-InstanceDir {
+    # 中央断言:实例 id 不合法或拼出的路径不在 Servers 目录内一律抛错拒绝(S1)
+    param($Cfg, [string]$Id)
+    if (-not (Test-ValidServerId $Id)) { throw "实例 id 不合法(只允许字母/数字/-/_ ,1-32 位),已拒绝: $Id" }
+    $serversDir = Join-Path (Get-U3dsPath $Cfg) 'Servers'
+    $dir = Join-Path $serversDir $Id
+    if (-not (Test-PathInsideRoot $dir $serversDir)) { throw "实例路径不在 Servers 目录内,已拒绝: $dir" }
+    return $dir
+}
+function Get-RunDir {
+    $d = Join-Path $script:Root 'run'
+    if (-not (Test-Path -LiteralPath $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }
+    return $d
+}
+function Get-PidFilePath { param([string]$Id) if (-not (Test-ValidServerId $Id)) { throw "实例 id 不合法: $Id" }; return (Join-Path (Get-RunDir) ($Id + '.pid.json')) }
+function Get-IntentionalStopPath { param([string]$Id) if (-not (Test-ValidServerId $Id)) { throw "实例 id 不合法: $Id" }; return (Join-Path (Get-RunDir) ($Id + '.intentional-stop')) }
+function Test-IsAdmin {
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $principal = New-Object Security.Principal.WindowsPrincipal($identity)
+    return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+function Get-ServerProcess {
+    # 按实例识别进程(H1):优先 PID 文件(PID+路径+启动时间核对,防 PID 复用),
+    # 其次命令行匹配 +LanServer/<id> 或 +InternetServer/<id>;绝不把别的实例当当前实例
+    param($Cfg, [string]$Id = '')
+    if (-not $Id) {
+        $cur = Get-CurrentInstance $Cfg
+        if ($null -eq $cur) { return $null }
+        $Id = $cur.id
+    }
+    if (-not (Test-ValidServerId $Id)) { return $null }
+    $u3ds = Get-U3dsPath $Cfg
+    $pidFile = Get-PidFilePath $Id
+    if (Test-Path -LiteralPath $pidFile) {
+        try {
+            $rec = Get-Content -LiteralPath $pidFile -Raw -Encoding UTF8 | ConvertFrom-Json
+            $proc = Get-Process -Id ([int]$rec.pid) -ErrorAction Stop
+            $pathOk = $false
+            try { $pathOk = ($proc.Path -and (Test-PathInsideRoot $proc.Path $u3ds) -and (-not $rec.exePath -or $proc.Path.Equals([string]$rec.exePath, [System.StringComparison]::OrdinalIgnoreCase))) } catch { }
+            $timeOk = $true
+            if ($rec.startTime) {
+                try { $timeOk = ([math]::Abs(($proc.StartTime - [datetime]::Parse([string]$rec.startTime)).TotalSeconds) -le 5) } catch { $timeOk = $false }
+            }
+            if ($proc.ProcessName -eq 'Unturned' -and $pathOk -and $timeOk) { return $proc }
+            Write-PilotLog "Stale pid file for $Id removed"
+            Remove-Item -LiteralPath $pidFile -Force -ErrorAction SilentlyContinue
+        } catch {
+            Remove-Item -LiteralPath $pidFile -Force -ErrorAction SilentlyContinue
+        }
+    }
+    try {
+        $pattern = '(?i)(LanServer|InternetServer)/' + [regex]::Escape($Id) + '(\s|"|$)'
+        $cimProcs = @(Get-CimInstance Win32_Process -Filter "Name='Unturned.exe'" -ErrorAction Stop)
+        foreach ($cp in $cimProcs) {
+            if ($cp.ExecutablePath -and (Test-PathInsideRoot $cp.ExecutablePath $u3ds) -and $cp.CommandLine -match $pattern) {
+                return (Get-Process -Id ([int]$cp.ProcessId) -ErrorAction Stop)
+            }
+        }
+    } catch { Write-PilotLog "CommandLine process match failed: $($_.Exception.Message)" }
+    return $null
+}
+function Get-AnyServerProcess {
+    # 任意实例的服务器进程(仅用于 Rocket 启用/更新等全局操作)
+    param($Cfg)
+    $u3ds = Get-U3dsPath $Cfg
+    $procs = @(Get-Process -Name 'Unturned' -ErrorAction SilentlyContinue | Where-Object {
+        try { $_.Path -and (Test-PathInsideRoot $_.Path $u3ds) } catch { $false }
+    })
+    if ($procs.Count -gt 0) { return $procs[0] }
+    return $null
+}
+function Write-PidFile {
+    param([string]$Id, $Proc)
+    try {
+        $rec = [ordered]@{ instanceId = $Id; pid = $Proc.Id; exePath = $Proc.Path; startTime = $Proc.StartTime.ToString('o') }
+        [System.IO.File]::WriteAllText((Get-PidFilePath $Id), ($rec | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
+    } catch { Write-PilotLog "Write pid file failed: $($_.Exception.Message)" }
+}
+function Test-UdpPortFree {
+    param([int]$Port)
+    try {
+        $used = Get-NetUDPEndpoint -LocalPort $Port -ErrorAction Stop
+        return ($null -eq $used)
+    } catch {
+        $out = & netstat -ano -p UDP 2>$null | Select-String (':' + $Port + '\s')
+        return ($null -eq $out)
+    }
+}
+function Get-FreePortPair {
+    param($Cfg)
+    $usedPorts = @()
+    foreach ($inst in @($Cfg.instances)) { $usedPorts += [int]$inst.port; $usedPorts += ([int]$inst.port + 1) }
+    $port = 27015
+    while ($port -lt 28000) {
+        if (($usedPorts -notcontains $port) -and ($usedPorts -notcontains ($port + 1)) -and (Test-UdpPortFree $port) -and (Test-UdpPortFree ($port + 1))) { return $port }
+        $port += 2
+    }
+    return 27015
+}
+
+# ---------------- 环境预检 ----------------
+function Invoke-Precheck {
+    param($Cfg, [switch]$Quiet)
+    Write-Title '环境预检'
+    $problems = 0
+    # PowerShell / 系统
+    Write-Info ("PowerShell 版本: {0} (需要 5.1+,Win10/11 自带)" -f $PSVersionTable.PSVersion)
+    if ($PSVersionTable.PSVersion.Major -lt 5) { Show-PilotError 'USP001' 'PowerShell 版本过低,请升级系统或安装 Windows Management Framework 5.1'; $problems++ }
+    try {
+        $os = Get-CimInstance Win32_OperatingSystem
+        Write-Info ("系统: {0}; 可用内存约 {1:N1} GB" -f $os.Caption, ($os.FreePhysicalMemory / 1MB))
+        if (($os.FreePhysicalMemory / 1MB) -lt 1.5) { Write-Warn2 '可用内存偏低(<1.5GB),旧硬件可以开服但可能卡顿;建议关闭其他程序。不硬拦,可继续。' }
+    } catch { Write-Warn2 '无法读取系统信息(不影响开服)' }
+    # .NET Framework (图形界面需要 4.8;控制台版不需要)
+    try {
+        $netKey = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full' -ErrorAction Stop
+        if ($netKey.Release -ge 528040) { Write-Ok '.NET Framework 4.8 已安装(图形界面可用)' }
+        else { Write-Warn2 '.NET Framework 版本低于 4.8:控制台版可正常用;图形界面需到微软官网装 .NET Framework 4.8' }
+    } catch { Write-Warn2 '未检测到 .NET Framework 4.x:控制台版可正常用;图形界面需安装 .NET Framework 4.8' }
+    # 磁盘
+    try {
+        $drive = Get-PSDrive -Name ([System.IO.Path]::GetPathRoot($script:Root).Substring(0, 1))
+        $freeGb = $drive.Free / 1GB
+        Write-Info ("工具所在盘剩余空间: {0:N1} GB (服务器文件+模组建议预留 10GB+)" -f $freeGb)
+        if ($freeGb -lt 5) { Show-PilotError 'USP001' '剩余空间不足 5GB,下载服务器文件很可能失败'; $problems++ }
+        elseif ($freeGb -lt 10) { Write-Warn2 '剩余空间不足 10GB,装大模组/多备份时注意清理' }
+    } catch { Write-Warn2 '无法检测磁盘空间' }
+    # 路径中文/空格:只警告不拒绝
+    if ($script:Root -match '[^\x00-\x7F]') {
+        Write-Warn2 '工具路径含中文。已全程引号+LiteralPath 处理,一般可继续;若 SteamCMD 报错,请把工具移到纯英文路径如 D:\UnturnedServerPilot 再试。'
+    }
+    if ($script:Root -match '\s') { Write-Warn2 '工具路径含空格。已做引号处理,可继续;若出问题建议移到无空格路径。' }
+    # 可写
+    try {
+        $probe = Join-Path $script:Root '.write-probe.tmp'
+        Set-Content -LiteralPath $probe -Value 'ok' -Encoding ASCII
+        Remove-Item -LiteralPath $probe -Force
+        Write-Ok '工具目录可写'
+    } catch { Show-PilotError 'USP001' '工具目录不可写,请移到桌面/其他盘,不要放 Program Files'; $problems++ }
+    # 管理员
+    if (Test-IsAdmin) { Write-Info '当前为管理员权限(普通开服其实不需要)' }
+    else { Write-Info '当前非管理员:开服没问题;只有加防火墙规则时才需要单独提权' }
+    # 端口
+    $inst = Get-CurrentInstance $Cfg
+    if ($null -ne $inst) {
+        foreach ($p in @([int]$inst.port, ([int]$inst.port + 1))) {
+            if (Test-UdpPortFree $p) { Write-Ok "UDP 端口 $p 空闲" }
+            else { Write-Warn2 "UDP 端口 $p 已被占用(若是本服务器正在运行则正常;否则请在配置向导换端口)" }
+        }
+    }
+    # 网络(短超时,不拖慢流程)
+    Write-Info '检测 Steam CDN 连通性(最多等 5 秒)...'
+    if (Test-UrlReachable $script:SteamCmdOfficialUrl 5) { Write-Ok 'Steam 官方 CDN 可达(本身有国内节点)' }
+    else { Write-Warn2 'Steam CDN 暂时连不上:可能是校园网/代理问题。下载时会自动重试;也可看 docs/使用说明.md 的手动下载兜底。' }
+    if ($problems -gt 0 -and -not $Quiet) {
+        if (-not (Read-YesNo '预检有问题,仍要继续吗?' $false)) { return $false }
+    }
+    return $true
+}
+function Test-UrlReachable {
+    param([string]$Url, [int]$TimeoutSec = 5)
+    try {
+        $req = [System.Net.HttpWebRequest]::Create($Url)
+        $req.Method = 'HEAD'; $req.Timeout = $TimeoutSec * 1000; $req.AllowAutoRedirect = $true
+        $resp = $req.GetResponse(); $resp.Close()
+        return $true
+    } catch { return $false }
+}
+function Measure-UrlSpeed {
+    # 短测速: HEAD 响应时间(毫秒),失败返回极大值;不下载大文件,不拖慢一键流程
+    param([string]$Url)
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    $ok = Test-UrlReachable $Url 4
+    $sw.Stop()
+    if (-not $ok) { return [int]::MaxValue }
+    return [int]$sw.ElapsedMilliseconds
+}
+
+# ---------------- 下载(SteamCMD / 合法公开文件,镜像择优) ----------------
+function Test-SteamCmdSignature {
+    # 运行 steamcmd.exe 前必须验 Authenticode 签名:状态 Valid 且签名者为 Valve(S2)
+    param([string]$ExePath)
+    if (-not (Test-Path -LiteralPath $ExePath)) { return $false }
+    try {
+        $sig = Get-AuthenticodeSignature -LiteralPath $ExePath
+        if ($sig.Status -ne 'Valid') {
+            Write-Warn2 "steamcmd.exe 签名状态不是 Valid(实际: $($sig.Status)),拒绝运行"
+            return $false
+        }
+        $subject = ''
+        if ($sig.SignerCertificate) { $subject = $sig.SignerCertificate.Subject }
+        if ($subject -notmatch 'Valve') {
+            Write-Warn2 "steamcmd.exe 签名者不是 Valve(实际: $subject),拒绝运行"
+            return $false
+        }
+        Write-Ok 'steamcmd.exe 签名校验通过(Valve,Valid)'
+        return $true
+    } catch {
+        Write-Warn2 "steamcmd.exe 签名校验异常,拒绝运行: $($_.Exception.Message)"
+        return $false
+    }
+}
+function Get-DownloadCandidates {
+    param($Cfg, [string]$OfficialUrl)
+    # 默认只用官方源;镜像仅在 allowMirrors=true 显式 opt-in 且模式非 Official 时参与(S2)
+    $mode = 'Official'
+    if ($Cfg.downloadSource) { $mode = [string]$Cfg.downloadSource }
+    if ($Cfg.allowMirrors -ne $true -or $mode -eq 'Official') { return @($OfficialUrl) }
+    $mirrors = @()
+    if ($Cfg.mirrors) {
+        foreach ($m in @($Cfg.mirrors)) {
+            if (Test-MirrorUrl ([string]$m)) { $mirrors += [string]$m }
+            else { Write-Warn2 "镜像 URL 不合法,已跳过(须 https 且无空白/引号/控制字符): $m" }
+        }
+    }
+    $mirrorUrls = @()
+    foreach ($m in $mirrors) {
+        $candidate = $m.TrimEnd('/') + '/' + $OfficialUrl
+        if (Test-MirrorUrl $candidate) { $mirrorUrls += $candidate }
+        else { Write-Warn2 "拼接后的镜像 URL 不合法,已跳过: $candidate" }
+    }
+    if ($mirrorUrls.Count -eq 0) { return @($OfficialUrl) }
+    if ($mode -eq 'Manual') { return @($mirrorUrls + $OfficialUrl) }
+    # Auto(opt-in 后):官方 + 镜像测速择优,官方有 300ms 优先权
+    $candidates = @($OfficialUrl) + $mirrorUrls
+    Write-Info '镜像已开启(opt-in),正在测速选择下载源(每源最多 4 秒;解压后仍会验 Valve 签名)...'
+    $scored = @()
+    foreach ($url in $candidates) {
+        $ms = Measure-UrlSpeed $url
+        $label = if ($url -eq $OfficialUrl) { '官方源' } else { '镜像源' }
+        if ($ms -eq [int]::MaxValue) { Write-Warn2 "$label 不可达,跳过: $url" }
+        else { Write-Info ("{0} 响应 {1} ms: {2}" -f $label, $ms, $url) }
+        $scored += [pscustomobject]@{ Url = $url; Ms = $ms; Official = ($url -eq $OfficialUrl) }
+    }
+    $sorted = $scored | Sort-Object @{ Expression = { if ($_.Official) { $_.Ms - 300 } else { $_.Ms } } }
+    return @($sorted | ForEach-Object { $_.Url })
+}
+function Invoke-DownloadWithRetry {
+    param($Cfg, [string]$OfficialUrl, [string]$OutFile, [string]$DisplayName)
+    $candidates = Get-DownloadCandidates $Cfg $OfficialUrl
+    $curl = Get-Command 'curl.exe' -ErrorAction SilentlyContinue
+    # 已有残片来源不明,丢弃,不跨源/跨次续传(S2);同一源重试内才断点续传
+    if (Test-Path -LiteralPath $OutFile) {
+        Remove-Item -LiteralPath $OutFile -Force
+        Write-Info '已丢弃来源不明的旧下载残片,重新下载(不跨源续传)'
+    }
+    $sourceIndex = 0
+    foreach ($url in $candidates) {
+        $sourceIndex++
+        if (-not (Test-MirrorUrl $url)) { Write-Warn2 "下载 URL 不合法,跳过: $url"; continue }
+        if ($sourceIndex -gt 1 -and (Test-Path -LiteralPath $OutFile)) {
+            Remove-Item -LiteralPath $OutFile -Force
+            Write-Info '换源:已丢弃上一源的残片,不跨源续传'
+        }
+        for ($attempt = 1; $attempt -le 3; $attempt++) {
+            try {
+                Write-Host ("[下载中] {0} (源: {1},第 {2}/3 次)" -f $DisplayName, $url, $attempt) -ForegroundColor Yellow
+                $sw = [System.Diagnostics.Stopwatch]::StartNew()
+                if ($null -ne $curl) {
+                    # curl.exe 为 Win10/11 自带;强制 https 及 https 重定向,带总超时
+                    $curlArgs = @('-L', '--fail', '--proto', '=https', '--proto-redir', '=https',
+                        '--connect-timeout', '10', '--max-time', '600', '--retry', '2', '-C', '-', '-o', $OutFile, $url)
+                    & curl.exe @curlArgs
+                    if ($LASTEXITCODE -ne 0) { throw "curl 退出码 $LASTEXITCODE" }
+                } else {
+                    Write-Warn2 '未找到 curl.exe,改用整文件下载(不支持断点续传,失败会自动重试)'
+                    Invoke-WebRequest -Uri $url -OutFile $OutFile -UseBasicParsing -TimeoutSec 300
+                }
+                $sw.Stop()
+                $sizeMb = (Get-Item -LiteralPath $OutFile).Length / 1MB
+                $speed = if ($sw.Elapsed.TotalSeconds -gt 0) { $sizeMb / $sw.Elapsed.TotalSeconds } else { 0 }
+                Write-Ok ("{0} 下载完成: {1:N1} MB,用时 {2:N0} 秒,平均约 {3:N1} MB/s" -f $DisplayName, $sizeMb, $sw.Elapsed.TotalSeconds, $speed)
+                return $true
+            } catch {
+                Write-Warn2 "本次下载失败: $($_.Exception.Message)"
+                if ($attempt -lt 3) { Start-Sleep -Seconds (2 * $attempt) }
+            }
+        }
+        Write-Warn2 '该源多次失败,自动切换下一个源(残片将被丢弃)...'
+    }
+    return $false
+}
+function Install-SteamCmd {
+    param($Cfg)
+    $dir = Get-SteamCmdDir
+    $exe = Join-Path $dir 'steamcmd.exe'
+    if (Test-Path -LiteralPath $exe) {
+        if (Test-SteamCmdSignature $exe) { Write-Ok 'SteamCMD 已存在且签名有效,跳过下载'; return $true }
+        $badExe = $exe + '.bad-' + (Get-Date -Format 'yyyyMMddHHmmss')
+        Move-Item -LiteralPath $exe -Destination $badExe -Force
+        Write-Warn2 "已有 steamcmd.exe 签名无效,已隔离改名: $badExe,将重新下载"
+    }
+    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    $zip = Join-Path $script:Root 'steamcmd.zip'
+    for ($round = 1; $round -le 2; $round++) {
+        if (-not (Test-Path -LiteralPath $zip)) {
+            $ok = Invoke-DownloadWithRetry $Cfg $script:SteamCmdOfficialUrl $zip 'SteamCMD'
+            if (-not $ok) {
+                Show-PilotError 'USP003' '所有源均下载失败'
+                Write-Host '手动兜底: 用浏览器/下载工具打开下面官方地址下载 steamcmd.zip,放到工具目录后重新运行(手动 zip 同样会验 Valve 签名):' -ForegroundColor Yellow
+                Write-Host "  $script:SteamCmdOfficialUrl" -ForegroundColor Cyan
+                Write-Host "  目标位置: $zip" -ForegroundColor Cyan
+                Write-Host '校园网/代理提示: 可尝试开/关代理、换手机热点;Steam CDN 本身有国内节点,一般无需镜像。' -ForegroundColor Gray
+                return $false
+            }
+        } else { Write-Info '检测到工具目录已有 steamcmd.zip,使用它(手动下载兜底,仍验签名)' }
+        $staging = Join-Path $script:Root 'steamcmd-extract-tmp'
+        try {
+            Write-Info '解压 SteamCMD 到临时目录并校验签名...'
+            if (Test-Path -LiteralPath $staging) {
+                if (-not (Test-PathInsideRoot $staging $script:Root)) { throw "临时目录路径异常: $staging" }
+                Remove-Item -LiteralPath $staging -Recurse -Force
+            }
+            New-Item -ItemType Directory -Path $staging -Force | Out-Null
+            Expand-Archive -LiteralPath $zip -DestinationPath $staging -Force
+            $stagedExe = Join-Path $staging 'steamcmd.exe'
+            if (-not (Test-Path -LiteralPath $stagedExe)) { throw '解压后未找到 steamcmd.exe' }
+            if (-not (Test-SteamCmdSignature $stagedExe)) { throw 'steamcmd.exe 签名校验未通过(须为 Valve 有效签名)' }
+            Get-ChildItem -LiteralPath $staging -Force | ForEach-Object { Move-Item -LiteralPath $_.FullName -Destination $dir -Force }
+            Remove-Item -LiteralPath $staging -Recurse -Force
+            Write-Ok 'SteamCMD 就绪(签名已验证)'
+            return $true
+        } catch {
+            Show-PilotError 'USP004' $_.Exception.Message
+            if (Test-Path -LiteralPath $staging) { Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue }
+            if (Test-Path -LiteralPath $zip) {
+                $badZip = $zip + '.bad-' + (Get-Date -Format 'yyyyMMddHHmmss')
+                Move-Item -LiteralPath $zip -Destination $badZip -Force
+                Write-Warn2 "坏 zip 已隔离改名: $badZip"
+            }
+            if ($round -lt 2) { Write-Info '重新下载 SteamCMD(官方源优先)...' }
+        }
+    }
+    return $false
+}
+function Invoke-SteamCmdUpdate {
+    param($Cfg, [switch]$Validate)
+    if ($null -ne (Get-AnyServerProcess $Cfg)) { Write-Warn2 '有服务器正在运行,请先安全停服再更新/修复'; return $false }
+    if (-not (Install-SteamCmd $Cfg)) { return $false }
+    $u3ds = Get-U3dsPath $Cfg
+    if (-not (Test-Path -LiteralPath $u3ds)) { New-Item -ItemType Directory -Path $u3ds -Force | Out-Null }
+    $steamcmd = Join-Path (Get-SteamCmdDir) 'steamcmd.exe'
+    if (-not (Test-SteamCmdSignature $steamcmd)) { Show-PilotError 'USP004' '运行前签名校验未通过,拒绝运行 steamcmd.exe'; return $false }
+    Write-Host '[下载中] 正在通过 Steam 官方 CDN 下载/更新 Unturned 服务器文件(AppID 1110390,匿名下载)...' -ForegroundColor Yellow
+    Write-Host '首次下载体积较大,可能需要几分钟到几十分钟;SteamCMD 窗口长时间无新输出也可能在下载,请耐心等待,不要关窗口。单次上限 60 分钟,超时自动终止重试。' -ForegroundColor Gray
+    Write-Info "安装目录: $u3ds"
+    for ($attempt = 1; $attempt -le 3; $attempt++) {
+        $steamArgs = @('+force_install_dir', ('"' + $u3ds + '"'), '+login', 'anonymous', '+app_update', $script:AppId)
+        if ($Validate) { $steamArgs += 'validate' }
+        $steamArgs += '+quit'
+        Write-Info ("SteamCMD 第 {0}/3 次尝试..." -f $attempt)
+        $proc = Start-Process -FilePath $steamcmd -ArgumentList $steamArgs -NoNewWindow -PassThru
+        $finished = $proc.WaitForExit(3600000)
+        if (-not $finished) {
+            Write-Warn2 'SteamCMD 超过 60 分钟未结束,终止本次尝试'
+            try { $proc.Kill() } catch { }
+            $proc.WaitForExit() | Out-Null
+        }
+        $helper = Join-Path $u3ds 'ServerHelper.bat'
+        $gameExe = Join-Path $u3ds 'Unturned.exe'
+        $exeOk = $false; $exeSize = 0
+        if (Test-Path -LiteralPath $gameExe) { $exeSize = (Get-Item -LiteralPath $gameExe).Length; $exeOk = ($exeSize -ge 1MB) }
+        if ($finished -and (Test-Path -LiteralPath $helper) -and $exeOk -and $proc.ExitCode -eq 0) {
+            Write-Ok ("服务器文件下载/更新完成(Unturned.exe {0:N1} MB)" -f ($exeSize / 1MB))
+            return $true
+        }
+        Write-Warn2 "SteamCMD 退出码 $($proc.ExitCode),ServerHelper.bat 存在: $(Test-Path -LiteralPath $helper),Unturned.exe 大小: $exeSize 字节(须 >=1MB)"
+        if ($attempt -lt 3) { Write-Info '稍等后自动重试(已下载部分会被 SteamCMD 复用,相当于续传)...'; Start-Sleep -Seconds 5 }
+    }
+    Show-PilotError 'USP005' 'SteamCMD 多次尝试仍未完成或 Unturned.exe 校验未通过'
+    Write-Host '排查: 1) 磁盘空间 2) 换网络/代理开关 3) 路径含中文时移到英文路径 4) 菜单选"修复验证"再试。' -ForegroundColor Yellow
+    return $false
+}
+
+# ---------------- 实例配置 Commands.dat / Workshop ----------------
+$script:ManagedKeys = @('Name', 'Map', 'MaxPlayers', 'Owner', 'Cheats', 'Password', 'PvE', 'Perspective', 'Port', 'Login_Token')
+function Get-CommandsPath { param($Cfg, [string]$Id) return (Join-Path (Join-Path (Get-InstanceDir $Cfg $Id) 'Server') 'Commands.dat') }
+function Read-Commands {
+    param([string]$Path)
+    $map = @{}
+    $otherLines = @()
+    if (Test-Path -LiteralPath $Path) {
+        foreach ($line in (Get-Content -LiteralPath $Path -Encoding UTF8)) {
+            $trim = $line.Trim()
+            if ($trim -eq '') { continue }
+            $spaceIdx = $trim.IndexOf(' ')
+            if ($spaceIdx -gt 0) {
+                $key = $trim.Substring(0, $spaceIdx); $val = $trim.Substring($spaceIdx + 1).Trim()
+            } else { $key = $trim; $val = '' }
+            if ($script:ManagedKeys -contains $key) { $map[$key] = $val }
+            else { $otherLines += $line }
+        }
+    }
+    return @{ Map = $map; Other = $otherLines }
+}
+function Write-Commands {
+    param($Cfg, [string]$Id, $Values)
+    # 只改托管字段,保留用户手写的其他行;写前备份;原子写入(临时文件+替换)
+    $path = Get-CommandsPath $Cfg $Id
+    $dir = Split-Path -Parent $path
+    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    $existing = Read-Commands $path
+    if (Test-Path -LiteralPath $path) {
+        Copy-Item -LiteralPath $path -Destination ($path + '.bak-' + (Get-Date -Format 'yyyyMMddHHmmss')) -Force
+        # .bak 保留上限:只留最新 5 份,防含密码/GSLT 的旧备份无限堆积(S3)
+        $oldBaks = @(Get-ChildItem -LiteralPath $dir -Filter 'Commands.dat.bak-*' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -Skip 5)
+        foreach ($bakFile in $oldBaks) {
+            if (Test-PathInsideRoot $bakFile.FullName $dir) { Remove-Item -LiteralPath $bakFile.FullName -Force -ErrorAction SilentlyContinue }
+        }
+    }
+    $lines = @()
+    foreach ($key in $script:ManagedKeys) {
+        $val = $null
+        if ($Values.ContainsKey($key)) { $val = $Values[$key] }
+        elseif ($existing.Map.ContainsKey($key)) { $val = $existing.Map[$key] }
+        if ($null -eq $val -or $val -eq '') { continue }
+        if ($val -eq '__FLAG__') { $lines += $key }
+        else { $lines += ("$key $val") }
+    }
+    foreach ($line in $existing.Other) { $lines += $line }
+    $tmp = $path + '.tmp'
+    # Commands.dat 用 UTF-8 无 BOM 写入,兼容性最好
+    [System.IO.File]::WriteAllLines($tmp, [string[]]$lines, (New-Object System.Text.UTF8Encoding($false)))
+    Move-Item -LiteralPath $tmp -Destination $path -Force
+    Write-PilotLog "Commands.dat written for instance $Id (values not logged)"
+}
+function Ensure-InstanceConfig {
+    param($Cfg, $Inst)
+    $dir = Get-InstanceDir $Cfg $Inst.id
+    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    $cmdPath = Get-CommandsPath $Cfg $Inst.id
+    if (-not (Test-Path -LiteralPath $cmdPath)) {
+        $values = @{
+            Name = 'My Unturned Server'; Map = 'PEI'; MaxPlayers = '24'
+            Perspective = 'Both'; Port = [string]$Inst.port
+        }
+        Write-Commands $Cfg $Inst.id $values
+        Write-Ok "已生成默认配置: $cmdPath"
+    }
+    # Config.txt(新格式)由游戏首次启动生成;工具不乱造格式,存在时提供编辑入口
+    $workshopPath = Join-Path $dir 'WorkshopDownloadConfig.json'
+    if (-not (Test-Path -LiteralPath $workshopPath)) {
+        $obj = [ordered]@{ File_IDs = @() }
+        [System.IO.File]::WriteAllText($workshopPath, ($obj | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
+    }
+}
+function Invoke-ConfigWizard {
+    param($Cfg)
+    $inst = Get-CurrentInstance $Cfg
+    if ($null -eq $inst) { Show-PilotError 'USP008' '没有实例,请先创建'; return }
+    if ($null -ne (Get-ServerProcess $Cfg)) { Write-Warn2 '服务器正在运行:改配置请先安全停服,否则可能不生效或被覆盖。' }
+    Ensure-InstanceConfig $Cfg $inst
+    # 写失败回滚内存(H4):先快照,待定值只在保存阶段应用
+    $snapshot = @{ port = $inst.port; internet = $inst.internet; difficultyNote = $inst.difficultyNote }
+    $pendingPort = $null; $pendingInternet = $null; $pendingDifficulty = $null
+    $current = (Read-Commands (Get-CommandsPath $Cfg $inst.id)).Map
+    Write-Title ("配置向导 - 实例 {0}(直接回车=保持现值)" -f $inst.id)
+    $values = @{}
+    $name = Read-PilotInput ("服务器名 [{0}]" -f $current['Name'])
+    if ($name) { if ($name.Length -gt 64) { Show-PilotError 'USP008' '服务器名太长(<=64)'; return }; $values['Name'] = $name }
+    Write-Host '地图: 1=PEI 2=Washington 3=Yukon 4=Russia 5=Germany 6=自定义(Workshop 地图填地图名)'
+    $mapChoice = Read-PilotInput ("选择地图 [{0}]" -f $current['Map'])
+    $maps = @{ '1' = 'PEI'; '2' = 'Washington'; '3' = 'Yukon'; '4' = 'Russia'; '5' = 'Germany' }
+    if ($maps.ContainsKey($mapChoice)) { $values['Map'] = $maps[$mapChoice] }
+    elseif ($mapChoice -eq '6') {
+        $custom = Read-PilotInput '自定义地图名(必须与 Workshop 地图模组内的地图名一致)'
+        if ($custom -notmatch '^[A-Za-z0-9 _-]{1,64}$') { Show-PilotError 'USP008' '地图名不合法'; return }
+        $values['Map'] = $custom
+        Write-Warn2 '提醒: Workshop 地图还要在"模组管理"里添加该地图的 File ID,否则开服会找不到地图。'
+    } elseif ($mapChoice) { Show-PilotError 'USP008' '地图选项不合法'; return }
+    $maxPlayers = Read-PilotInput ("最大人数 1-100 [{0}]" -f $current['MaxPlayers'])
+    if ($maxPlayers) {
+        if ($maxPlayers -notmatch '^\d+$' -or [int]$maxPlayers -lt 1 -or [int]$maxPlayers -gt 100) { Show-PilotError 'USP008' '人数需为 1-100 整数'; return }
+        $values['MaxPlayers'] = $maxPlayers
+    }
+    $passwordInput = Read-SecretText '服务器密码(掩码输入,回车=不改;输入 none = 清除密码;密码不会写进日志)'
+    if ($passwordInput -eq 'none') { $values['Password'] = '' }
+    elseif ($passwordInput) { if ($passwordInput -match '\s') { Show-PilotError 'USP008' '密码不能含空格'; return }; $values['Password'] = $passwordInput }
+    $pve = Read-PilotInput '模式: 1=PvP(默认) 2=PvE (回车不改)'
+    if ($pve -eq '1') { $values['PvE'] = '' }
+    elseif ($pve -eq '2') { $values['PvE'] = '__FLAG__' }
+    elseif ($pve) { Show-PilotError 'USP008' '模式选项不合法'; return }
+    $persp = Read-PilotInput '视角: 1=First第一人称 2=Third第三人称 3=Both都可 4=Vehicle载具 (回车不改)'
+    $perspMap = @{ '1' = 'First'; '2' = 'Third'; '3' = 'Both'; '4' = 'Vehicle' }
+    if ($perspMap.ContainsKey($persp)) { $values['Perspective'] = $perspMap[$persp] }
+    elseif ($persp) { Show-PilotError 'USP008' '视角选项不合法'; return }
+    $cheats = Read-PilotInput 'Cheats 作弊命令: 1=开启 2=关闭 (回车不改)'
+    if ($cheats -eq '1') { $values['Cheats'] = '__FLAG__' }
+    elseif ($cheats -eq '2') { $values['Cheats'] = '' }
+    elseif ($cheats) { Show-PilotError 'USP008' 'Cheats 选项不合法'; return }
+    $owner = Read-PilotInput ("Owner 管理员 Steam64ID(17位数字,回车不改,none清除) [{0}]" -f $current['Owner'])
+    if ($owner -eq 'none') { $values['Owner'] = '' }
+    elseif ($owner) {
+        if ($owner -notmatch '^\d{17}$') { Show-PilotError 'USP008' 'Steam64ID 必须是 17 位数字'; return }
+        $values['Owner'] = $owner
+    }
+    $portInput = Read-PilotInput ("端口(占用本端口与+1两个UDP,回车不改) [{0}]" -f $inst.port)
+    if ($portInput) {
+        if ($portInput -notmatch '^\d+$' -or [int]$portInput -lt 1024 -or [int]$portInput -gt 65534) { Show-PilotError 'USP008' '端口需为 1024-65534'; return }
+        $values['Port'] = $portInput
+        $pendingPort = [int]$portInput
+    }
+    # 难度: Commands.dat 中 Mode/Difficulty 写法未经实机确认,稳妥方案=不写入 Commands.dat,
+    # 只记录偏好并提示在首次启动生成的 Config.txt 中调整(见 README 未验证边界)。
+    $diff = Read-PilotInput '难度偏好: 1=Easy 2=Normal 3=Hard (仅记录,需在 Config.txt 生效,回车不改)'
+    $diffMap = @{ '1' = 'Easy'; '2' = 'Normal'; '3' = 'Hard' }
+    if ($diffMap.ContainsKey($diff)) {
+        $pendingDifficulty = $diffMap[$diff]
+        Write-Warn2 '难度未写入 Commands.dat(官方写法待实机验证,避免写错导致开服失败)。首次启动后请在实例根目录 Config.txt 里改难度;菜单"打开 Config.txt"可直达。'
+    } elseif ($diff) { Show-PilotError 'USP008' '难度选项不合法'; return }
+    $internet = Read-PilotInput '联机方式: 1=LAN+Server Code(朋友联机,零端口转发,默认) 2=Internet 公开列表(需 GSLT) (回车不改)'
+    if ($internet -eq '1') { $pendingInternet = $false }
+    elseif ($internet -eq '2') {
+        $pendingInternet = $true
+        Write-Warn2 'Internet 列表需要 GSLT:到 steamcommunity.com/dev/managegameservers 用 AppID 304930 创建令牌。GSLT 是敏感信息,不要发给任何人、不要截图分享。'
+        $gslt = Read-SecretText '粘贴 GSLT(掩码输入,回车跳过;工具不会把它写进日志)'
+        if ($gslt) {
+            if ($gslt -notmatch '^[A-Fa-f0-9]{16,64}$') { Write-Warn2 'GSLT 格式看起来不像十六进制令牌,已放弃写入,请核对后重试' }
+            else { $values['Login_Token'] = $gslt }
+        }
+    } elseif ($internet) { Show-PilotError 'USP008' '联机方式选项不合法'; return }
+    try {
+        if ($null -ne $pendingPort) { $inst.port = $pendingPort }
+        if ($null -ne $pendingInternet) { $inst.internet = $pendingInternet }
+        if ($null -ne $pendingDifficulty) { $inst | Add-Member -NotePropertyName difficultyNote -NotePropertyValue $pendingDifficulty -Force }
+        Save-Config $Cfg
+        Write-Commands $Cfg $inst.id $values
+        Write-Ok '配置已保存(旧 Commands.dat 已自动备份为 .bak-时间戳,最多保留 5 份)'
+        if ($null -ne (Get-ServerProcess $Cfg)) { Write-Warn2 '服务器运行中:重启后新配置才完全生效' }
+        return $true
+    } catch {
+        # 回滚内存中的实例字段并尽量回写,避免内存与磁盘不一致(H4)
+        $inst.port = $snapshot.port; $inst.internet = $snapshot.internet
+        $inst | Add-Member -NotePropertyName difficultyNote -NotePropertyValue $snapshot.difficultyNote -Force
+        try { Save-Config $Cfg } catch { }
+        Show-PilotError 'USP007' $_.Exception.Message
+        return $false
+    }
+}
+
+# ---------------- 启动 / 停止 / 重启 ----------------
+function Start-Server {
+    param($Cfg, [switch]$FromMonitor)
+    $inst = Get-CurrentInstance $Cfg
+    if ($null -eq $inst) { Show-PilotError 'USP008' '没有实例,请先创建'; return $false }
+    if (Sync-InstancePortsFromCommands $Cfg) { try { Save-Config $Cfg } catch { } }
+    $u3ds = Get-U3dsPath $Cfg
+    $helper = Join-Path $u3ds 'ServerHelper.bat'
+    if (-not (Test-Path -LiteralPath $helper)) {
+        Show-PilotError 'USP009' '未找到 ServerHelper.bat,服务器文件还没下载'
+        if (Read-YesNo '现在下载服务器文件吗?' $true) {
+            if (-not (Invoke-SteamCmdUpdate $Cfg)) { return $false }
+        } else { return $false }
+    }
+    $running = Get-ServerProcess $Cfg $inst.id
+    if ($null -ne $running) {
+        Write-PidFile $inst.id $running
+        if (-not $FromMonitor) { Remove-Item -LiteralPath (Get-IntentionalStopPath $inst.id) -Force -ErrorAction SilentlyContinue }
+        Write-Warn2 "实例 $($inst.id) 已在运行(PID $($running.Id)),不要重复启动"
+        return $true
+    }
+    $stopMarker = Get-IntentionalStopPath $inst.id
+    if ($FromMonitor -and (Test-Path -LiteralPath $stopMarker)) {
+        Write-Info "实例 $($inst.id) 是手动停服(intentional-stop 标记),监控不会拉起"
+        return $false
+    }
+    if (-not $FromMonitor) { Remove-Item -LiteralPath $stopMarker -Force -ErrorAction SilentlyContinue }
+    Ensure-InstanceConfig $Cfg $inst
+    if ($inst.internet) {
+        # Internet 启动前查 Login_Token(H7)
+        $cmds = (Read-Commands (Get-CommandsPath $Cfg $inst.id)).Map
+        if (-not $cmds['Login_Token'] -or $cmds['Login_Token'] -notmatch '^[A-Fa-f0-9]{16,64}$') {
+            Show-PilotError 'USP008' 'Internet 模式缺少有效的 Login_Token(GSLT),已拒绝启动。请在配置向导选 Internet 并粘贴 GSLT;或改回 LAN+Server Code 朋友联机(不需要 GSLT)。'
+            return $false
+        }
+    }
+    foreach ($p in @([int]$inst.port, ([int]$inst.port + 1))) {
+        if (-not (Test-UdpPortFree $p)) { Show-PilotError 'USP006' "UDP $p 被占用"; return $false }
+    }
+    $modeArg = if ($inst.internet) { '+InternetServer/' + $inst.id } else { '+LanServer/' + $inst.id }
+    $beforeIds = @(Get-Process -Name 'Unturned' -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+    $launchTime = Get-Date
+    Write-Host ("[启动中] 实例 {0},模式 {1},端口 {2}/{3} ..." -f $inst.id, $modeArg, $inst.port, ([int]$inst.port + 1)) -ForegroundColor Yellow
+    try {
+        Start-Process -FilePath 'cmd.exe' -ArgumentList @('/c', ('"' + $helper + '"'), $modeArg) -WorkingDirectory $u3ds | Out-Null
+    } catch { Show-PilotError 'USP009' $_.Exception.Message; return $false }
+    Write-Info '等待服务器进程出现(最多 60 秒)...'
+    $proc = $null
+    for ($i = 0; $i -lt 30; $i++) {
+        Start-Sleep -Seconds 2
+        $proc = Get-ServerProcess $Cfg $inst.id
+        if ($null -eq $proc) {
+            $newProcs = @(Get-Process -Name 'Unturned' -ErrorAction SilentlyContinue | Where-Object {
+                $beforeIds -notcontains $_.Id -and $_.Path -and (Test-PathInsideRoot $_.Path $u3ds)
+            })
+            if ($newProcs.Count -gt 0) { $proc = $newProcs[0] }
+        }
+        if ($null -ne $proc) { break }
+    }
+    if ($null -eq $proc) {
+        Show-PilotError 'USP009' '60 秒内未检测到服务器进程'
+        Write-Host '请看服务器窗口的报错,或用菜单"日志诊断"自动分析常见问题。' -ForegroundColor Yellow
+        return $false
+    }
+    Write-PidFile $inst.id $proc
+    Write-Ok "服务器进程已启动(PID $($proc.Id)),等待就绪标志 Loading level: 100%(最多 180 秒;首次启动/装模组较慢)..."
+    $ready = $false
+    for ($i = 0; $i -lt 60; $i++) {
+        Start-Sleep -Seconds 3
+        $alive = Get-Process -Id $proc.Id -ErrorAction SilentlyContinue
+        if ($null -eq $alive) {
+            Remove-Item -LiteralPath (Get-PidFilePath $inst.id) -Force -ErrorAction SilentlyContinue
+            Show-PilotError 'USP009' '服务器进程启动后很快退出,疑似配置/模组错误'
+            Write-Host '请看服务器窗口报错,或用菜单"日志诊断"。' -ForegroundColor Yellow
+            return $false
+        }
+        $log = Get-LatestLogFile $Cfg
+        if ($log) {
+            try {
+                $logItem = Get-Item -LiteralPath $log
+                if ($logItem.LastWriteTime -ge $launchTime.AddSeconds(-5)) {
+                    $tail = Get-Content -LiteralPath $log -Tail 200 -Encoding UTF8 -ErrorAction Stop | Out-String
+                    if ($tail -match 'Loading level:\s*100%') { $ready = $true; break }
+                }
+            } catch { }
+        }
+    }
+    if ($ready) { Write-Ok '服务器已就绪(日志出现 Loading level: 100%)' }
+    else { Write-Warn2 '进程存活确认,但 180 秒内未在日志看到 Loading level: 100%:可能还在下载模组/加载。先别关窗口,等服务器控制台出现该行再叫朋友加入。' }
+    Show-JoinInfo $Cfg
+    return $true
+}
+function Stop-Server {
+    param($Cfg)
+    $inst = Get-CurrentInstance $Cfg
+    if ($null -eq $inst) { Show-PilotError 'USP008' '没有实例'; return $false }
+    # 先写 intentional-stop 标记,崩溃监控识别后不会拉起(H2);只停当前实例(H1)
+    try { [System.IO.File]::WriteAllText((Get-IntentionalStopPath $inst.id), (Get-Date -Format 'o'), (New-Object System.Text.UTF8Encoding($false))) } catch { }
+    $proc = Get-ServerProcess $Cfg $inst.id
+    if ($null -eq $proc) {
+        Remove-Item -LiteralPath (Get-PidFilePath $inst.id) -Force -ErrorAction SilentlyContinue
+        Write-Info "实例 $($inst.id) 未运行(已记录手动停服,监控不会拉起)"
+        return $true
+    }
+    Write-Host "[安全停服] 工具无法替你在服务器控制台打字,请你手动操作,预期流程如下:" -ForegroundColor Yellow
+    Write-Host "  1) 切到 Unturned 服务器控制台窗口(不是本工具窗口);" -ForegroundColor Yellow
+    Write-Host "  2) 输入 save 回车,等它保存完成;" -ForegroundColor Yellow
+    Write-Host "  3) 输入 shutdown 回车;进程退出后本工具会自动确认并提示成功。" -ForegroundColor Yellow
+    Write-Host "  不要直接关服务器窗口,不要强杀,否则可能丢档。等待上限 90 秒。" -ForegroundColor Yellow
+    for ($i = 0; $i -lt 45; $i++) {
+        Start-Sleep -Seconds 2
+        if ($null -eq (Get-ServerProcess $Cfg $inst.id)) {
+            Remove-Item -LiteralPath (Get-PidFilePath $inst.id) -Force -ErrorAction SilentlyContinue
+            Write-Ok "实例 $($inst.id) 已安全停止"
+            return $true
+        }
+    }
+    Show-PilotError 'USP010' '等待 90 秒超时,服务器仍在运行(可能还没输入 save/shutdown)'
+    if (Read-YesNo '强制结束当前实例进程吗?(可能丢档,确认已无玩家再选)' $false) {
+        $again = Get-ServerProcess $Cfg $inst.id
+        if ($null -ne $again -and $again.Id -eq $proc.Id) {
+            try {
+                Stop-Process -Id $again.Id -Force
+                Remove-Item -LiteralPath (Get-PidFilePath $inst.id) -Force -ErrorAction SilentlyContinue
+                Write-Warn2 '已强制结束当前实例进程'
+                return $true
+            } catch { Show-PilotError 'USP010' $_.Exception.Message; return $false }
+        }
+        Write-Info '进程已变化/已退出,不再强杀'
+        return $true
+    }
+    return $false
+}
+function Restart-Server {
+    param($Cfg)
+    if (Stop-Server $Cfg) { return (Start-Server $Cfg) }
+    return $false
+}
+function Show-JoinInfo {
+    param($Cfg)
+    $inst = Get-CurrentInstance $Cfg
+    Write-Title '加入方式'
+    if ($inst.internet) {
+        Write-Host 'Internet 模式: 朋友在游戏服务器浏览器搜索服务器名加入(需 GSLT 有效+端口转发 UDP 两个端口)。'
+    } else {
+        Write-Host 'LAN+Server Code 模式(零端口转发): 服务器日志/控制台会显示 Server Code,朋友在游戏里用 Connect 输入该 Code 加入。'
+        $code = Find-ServerCode $Cfg
+        if ($code) { Write-Host "  解析到的 Server Code: $code" -ForegroundColor Green }
+        else { Write-Host '  暂未从日志解析到 Server Code(可能还没加载完):等日志出现 Loading level: 100% 后,在服务器控制台找 Server Code 一行;或用菜单"复制加入信息"重试。' -ForegroundColor Yellow }
+    }
+    Write-Host ("  本机直连参考: 127.0.0.1:{0}; 局域网朋友用你的局域网IP:{0}" -f $inst.port)
+}
+function Get-LatestLogFile {
+    param($Cfg)
+    $inst = Get-CurrentInstance $Cfg
+    if ($null -eq $inst) { return $null }
+    $dir = Get-InstanceDir $Cfg $inst.id
+    if (-not (Test-Path -LiteralPath $dir)) { return $null }
+    $logs = @(Get-ChildItem -LiteralPath $dir -Recurse -Filter '*.log' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending)
+    if ($logs.Count -gt 0) { return $logs[0].FullName }
+    return $null
+}
+function Find-ServerCode {
+    param($Cfg)
+    $log = Get-LatestLogFile $Cfg
+    if (-not $log) { return $null }
+    try {
+        $text = Get-Content -LiteralPath $log -Tail 500 -Encoding UTF8 -ErrorAction Stop | Out-String
+        $m = [regex]::Match($text, '(?i)server\s*code[:\s]+([A-Za-z0-9-]{4,32})')
+        if ($m.Success) { return $m.Groups[1].Value }
+    } catch { }
+    return $null
+}
+
+# ---------------- 多实例 ----------------
+function Show-Instances {
+    param($Cfg)
+    Write-Title '实例列表'
+    foreach ($inst in @($Cfg.instances)) {
+        $mark = if ($inst.id -eq $Cfg.currentInstance) { '*' } else { ' ' }
+        $mode = if ($inst.internet) { 'Internet' } else { 'LAN' }
+        Write-Host (" [{0}] {1}  端口 {2}/{3}  {4}" -f $mark, $inst.id, $inst.port, ([int]$inst.port + 1), $mode)
+    }
+}
+function New-Instance {
+    param($Cfg)
+    $id = Read-PilotInput '新实例 ServerID(仅字母/数字/-/_ ,1-32位)'
+    if (-not (Test-ValidServerId $id)) { Show-PilotError 'USP008' 'ServerID 格式不合法'; return }
+    if ($null -ne (Get-Instance $Cfg $id)) { Show-PilotError 'USP008' '该实例已存在'; return }
+    $port = Get-FreePortPair $Cfg
+    $newInst = [pscustomobject]@{ id = $id; port = $port; internet = $false; difficultyNote = 'Normal' }
+    $Cfg.instances = @($Cfg.instances) + $newInst
+    $Cfg.currentInstance = $id
+    Save-Config $Cfg
+    Ensure-InstanceConfig $Cfg $newInst
+    Write-Ok "实例 $id 已创建,自动分配端口 $port/$($port + 1),并切换为当前实例"
+}
+function Switch-Instance {
+    param($Cfg)
+    Show-Instances $Cfg
+    $id = Read-PilotInput '输入要切换的 ServerID'
+    if ($null -eq (Get-Instance $Cfg $id)) { Show-PilotError 'USP008' '实例不存在'; return }
+    $Cfg.currentInstance = $id; Save-Config $Cfg
+    Write-Ok "已切换到实例 $id"
+}
+function Remove-Instance {
+    param($Cfg)
+    Show-Instances $Cfg
+    $id = Read-PilotInput '输入要删除的 ServerID'
+    $inst = Get-Instance $Cfg $id
+    if ($null -eq $inst) { Show-PilotError 'USP008' '实例不存在'; return }
+    if ($null -ne (Get-ServerProcess $Cfg $id)) { Write-Warn2 "实例 $id 正在运行,请先停服再删除"; return }
+    $dir = Get-InstanceDir $Cfg $id
+    Write-Warn2 "将删除实例目录(存档/配置/模组配置): $dir"
+    if (-not (Read-YesNo '确认删除?建议先备份' $false)) { Write-Info '已取消'; return }
+    $confirm = Read-PilotInput "再次确认: 输入实例名 $id"
+    if ($confirm -ne $id) { Write-Info '输入不一致,已取消'; return }
+    try {
+        if (Test-Path -LiteralPath $dir) {
+            # 安全: 只删 U3DS/Servers 目录内(尾部反斜杠判定)的实例目录(S1)
+            $serversDir = Join-Path (Get-U3dsPath $Cfg) 'Servers'
+            if (-not (Test-PathInsideRoot $dir $serversDir)) { Show-PilotError 'USP014' $dir; return }
+            Remove-Item -LiteralPath $dir -Recurse -Force
+        }
+        Remove-Item -LiteralPath (Get-PidFilePath $id) -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath (Get-IntentionalStopPath $id) -Force -ErrorAction SilentlyContinue
+        $Cfg.instances = @($Cfg.instances | Where-Object { $_.id -ne $id })
+        if (@($Cfg.instances).Count -eq 0) {
+            # 删掉最后一个实例:自动建默认实例,避免无实例状态(H4)
+            $Cfg.instances = @([pscustomobject]@{ id = 'MyServer'; port = 27015; internet = $false; difficultyNote = 'Normal' })
+            $Cfg.currentInstance = 'MyServer'
+            Write-Warn2 '已删除最后一个实例,自动创建默认实例 MyServer(下次启动生成其配置)'
+        } elseif ($Cfg.currentInstance -eq $id) { $Cfg.currentInstance = @($Cfg.instances)[0].id }
+        Save-Config $Cfg
+        Write-Ok "实例 $id 已删除"
+    } catch { Show-PilotError 'USP014' $_.Exception.Message }
+}
+function Clone-Instance {
+    param($Cfg)
+    $src = Get-CurrentInstance $Cfg
+    $id = Read-PilotInput ("克隆当前实例 {0} 为新 ServerID" -f $src.id)
+    if (-not (Test-ValidServerId $id)) { Show-PilotError 'USP008' 'ServerID 格式不合法'; return }
+    if ($null -ne (Get-Instance $Cfg $id)) { Show-PilotError 'USP008' '该实例已存在'; return }
+    if ($null -ne (Get-ServerProcess $Cfg $src.id)) { Write-Warn2 '源实例运行中,克隆可能复制到不一致存档,建议停服后克隆'; if (-not (Read-YesNo '仍继续?' $false)) { return } }
+    Write-Warn2 '克隆会完整复制源实例配置,其中包含服务器密码与 GSLT(Login_Token)等敏感信息。克隆后请在配置向导改密码;同一 GSLT 不要两个实例同时上 Internet。'
+    if (-not (Read-YesNo '确认克隆(包含密码/GSLT)?' $false)) { Write-Info '已取消克隆'; return }
+    try {
+        $srcDir = Get-InstanceDir $Cfg $src.id
+        $dstDir = Get-InstanceDir $Cfg $id
+        $serversDir = Join-Path (Get-U3dsPath $Cfg) 'Servers'
+        if (-not (Test-PathInsideRoot $srcDir $serversDir) -or -not (Test-PathInsideRoot $dstDir $serversDir)) { Show-PilotError 'USP014' "$srcDir -> $dstDir"; return }
+        if (Test-Path -LiteralPath $srcDir) { Copy-Item -LiteralPath $srcDir -Destination $dstDir -Recurse -Force }
+        $port = Get-FreePortPair $Cfg
+        $newInst = [pscustomobject]@{ id = $id; port = $port; internet = [bool]$src.internet; difficultyNote = 'Normal' }
+        $Cfg.instances = @($Cfg.instances) + $newInst
+        Save-Config $Cfg
+        Ensure-InstanceConfig $Cfg $newInst
+        Write-Commands $Cfg $id @{ Port = [string]$port }
+        Write-Ok "已克隆为 $id,新端口 $port/$($port + 1)(注意:克隆含原 GSLT/密码,如需公开请在配置向导修改)"
+    } catch { Show-PilotError 'USP011' $_.Exception.Message }
+}
+
+# ---------------- Workshop 模组 ----------------
+function Get-WorkshopPath { param($Cfg, [string]$Id) return (Join-Path (Get-InstanceDir $Cfg $Id) 'WorkshopDownloadConfig.json') }
+function Read-WorkshopIds {
+    param($Cfg, [string]$Id)
+    $path = Get-WorkshopPath $Cfg $Id
+    if (-not (Test-Path -LiteralPath $path)) { return @() }
+    try {
+        $obj = Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json
+        return @($obj.File_IDs | ForEach-Object { [string]$_ })
+    } catch { Show-PilotError 'USP007' "WorkshopDownloadConfig.json 解析失败: $($_.Exception.Message)"; return @() }
+}
+function Write-WorkshopIds {
+    param($Cfg, [string]$Id, $Ids)
+    $path = Get-WorkshopPath $Cfg $Id
+    $obj = [ordered]@{}
+    if (Test-Path -LiteralPath $path) {
+        try {
+            $old = Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json
+            foreach ($prop in $old.PSObject.Properties) { $obj[$prop.Name] = $prop.Value }
+            Copy-Item -LiteralPath $path -Destination ($path + '.bak-' + (Get-Date -Format 'yyyyMMddHHmmss')) -Force
+            $wsDir = Split-Path -Parent $path
+            $oldWsBaks = @(Get-ChildItem -LiteralPath $wsDir -Filter 'WorkshopDownloadConfig.json.bak-*' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -Skip 5)
+            foreach ($bakFile in $oldWsBaks) { if (Test-PathInsideRoot $bakFile.FullName $wsDir) { Remove-Item -LiteralPath $bakFile.FullName -Force -ErrorAction SilentlyContinue } }
+        } catch { }
+    }
+    # File_IDs 必须是数字数组;每个 ID 限 <=19 位并 TryParse 校验(H7)
+    $parsedIds = @()
+    foreach ($rawId in @($Ids)) {
+        $idText = [string]$rawId
+        $parsed = [long]0
+        if ($idText -notmatch '^\d{1,19}$' -or -not [long]::TryParse($idText, [ref]$parsed)) {
+            throw "Workshop ID 不合法(须为 1-19 位数字): $idText"
+        }
+        $parsedIds += $parsed
+    }
+    $obj['File_IDs'] = $parsedIds
+    $tmp = $path + '.tmp'
+    [System.IO.File]::WriteAllText($tmp, ($obj | ConvertTo-Json -Depth 4), (New-Object System.Text.UTF8Encoding($false)))
+    Move-Item -LiteralPath $tmp -Destination $path -Force
+}
+function Invoke-WorkshopMenu {
+    param($Cfg)
+    $inst = Get-CurrentInstance $Cfg
+    Ensure-InstanceConfig $Cfg $inst
+    while ($true) {
+        Write-Title ("Workshop 模组 - {0}" -f $inst.id)
+        $ids = @(Read-WorkshopIds $Cfg $inst.id)
+        if ($ids.Count -eq 0) { Write-Info '暂无模组' }
+        else { for ($i = 0; $i -lt $ids.Count; $i++) { Write-Host ("  {0}. {1}" -f ($i + 1), $ids[$i]) } }
+        Write-Host ' 1.添加(粘贴创意工坊链接或纯数字ID)  2.删除  3.返回'
+        $choice = Read-PilotInput '请选择'
+        if ($choice -eq '1') {
+            $inputText = Read-PilotInput '粘贴链接或 ID'
+            $idValue = $null
+            if ($inputText -match '^\d{1,19}$') { $idValue = $inputText }
+            elseif ($inputText -match '[?&]id=(\d{1,19})(?!\d)') { $idValue = $Matches[1] }
+            else { Show-PilotError 'USP008' '没识别出 Workshop ID(须为 1-19 位数字),请粘贴完整链接或纯数字 ID'; continue }
+            $parsedId = [long]0
+            if (-not [long]::TryParse($idValue, [ref]$parsedId)) { Show-PilotError 'USP008' 'Workshop ID 超出数字范围'; continue }
+            if ($ids -contains $idValue) { Write-Warn2 '该模组已在列表中'; continue }
+            Write-WorkshopIds $Cfg $inst.id (@($ids) + $idValue)
+            Write-Ok "已添加模组 $idValue,重启服务器后自动下载"
+            Write-Warn2 '若这是地图模组:还要在配置向导里把地图名改成该模组的地图名。'
+        } elseif ($choice -eq '2') {
+            $num = Read-PilotInput '输入要删除的序号'
+            if ($num -match '^\d+$' -and [int]$num -ge 1 -and [int]$num -le $ids.Count) {
+                $remain = @()
+                for ($i = 0; $i -lt $ids.Count; $i++) { if ($i -ne ([int]$num - 1)) { $remain += $ids[$i] } }
+                Write-WorkshopIds $Cfg $inst.id $remain
+                Write-Ok '已删除(已下载的模组文件不会自动清除,停服后可手动清理 Workshop 目录)'
+            } else { Show-PilotError 'USP008' '序号不合法' }
+        } elseif ($choice -eq '3') { return }
+    }
+}
+
+# ---------------- Rocket / 插件 ----------------
+function Invoke-PluginMenu {
+    param($Cfg)
+    $inst = Get-CurrentInstance $Cfg
+    $u3ds = Get-U3dsPath $Cfg
+    while ($true) {
+        Write-Title 'Rocket / 插件'
+        $rocketModule = Join-Path (Join-Path $u3ds 'Modules') 'Rocket.Unturned'
+        $rocketOn = Test-Path -LiteralPath $rocketModule
+        if ($rocketOn) { Write-Host '  Rocket(LDM): 已启用' -ForegroundColor Green } else { Write-Host '  Rocket(LDM): 未启用' -ForegroundColor Gray }
+        $pluginDir = Join-Path (Join-Path (Get-InstanceDir $Cfg $inst.id) 'Rocket') 'Plugins'
+        $plugins = @()
+        if (Test-Path -LiteralPath $pluginDir) { $plugins = @(Get-ChildItem -LiteralPath $pluginDir -File | Where-Object { $_.Name -match '\.dll(\.disabled)?$' }) }
+        if ($plugins.Count -eq 0) { Write-Info '暂无插件 DLL' }
+        else { for ($i = 0; $i -lt $plugins.Count; $i++) { Write-Host ("  {0}. {1}" -f ($i + 1), $plugins[$i].Name) } }
+        Write-Host ' 1.启用 Rocket(复制 Extras/Rocket.Unturned 到 Modules) 2.停用 Rocket 3.打开插件目录(拖放 DLL) 4.启用/禁用某插件 5.OpenMod 说明 6.返回'
+        $choice = Read-PilotInput '请选择'
+        if ($choice -eq '1') {
+            $src = Join-Path (Join-Path $u3ds 'Extras') 'Rocket.Unturned'
+            if (-not (Test-Path -LiteralPath $src)) { Show-PilotError 'USP012' "未找到 $src,请先下载/更新服务器文件"; continue }
+            if ($null -ne (Get-AnyServerProcess $Cfg)) { Write-Warn2 '有服务器正在运行,请先停服再启用 Rocket'; continue }
+            try {
+                $modulesDir = Join-Path $u3ds 'Modules'
+                if (-not (Test-Path -LiteralPath $modulesDir)) { New-Item -ItemType Directory -Path $modulesDir -Force | Out-Null }
+                Copy-Item -LiteralPath $src -Destination $modulesDir -Recurse -Force
+                Write-Ok 'Rocket 已启用(随服版本,LDM 方式)。插件 DLL 放到 Servers/<实例>/Rocket/Plugins/,依赖放 Libraries/。'
+            } catch { Show-PilotError 'USP012' $_.Exception.Message }
+        } elseif ($choice -eq '2') {
+            if ($null -ne (Get-AnyServerProcess $Cfg)) { Write-Warn2 '有服务器正在运行,请先停服再停用 Rocket'; continue }
+            if (-not $rocketOn) { Write-Info 'Rocket 本来就未启用'; continue }
+            if (-not (Read-YesNo '确认移除 Modules/Rocket.Unturned?(插件文件保留)' $false)) { continue }
+            if (-not (Test-PathInsideRoot $rocketModule (Join-Path $u3ds 'Modules'))) { Show-PilotError 'USP014' $rocketModule; continue }
+            try { Remove-Item -LiteralPath $rocketModule -Recurse -Force; Write-Ok 'Rocket 已停用' }
+            catch { Show-PilotError 'USP012' $_.Exception.Message }
+        } elseif ($choice -eq '3') {
+            if (-not (Test-Path -LiteralPath $pluginDir)) { New-Item -ItemType Directory -Path $pluginDir -Force | Out-Null }
+            Start-Process explorer.exe -ArgumentList ('"' + $pluginDir + '"')
+            Write-Info "已打开插件目录,把插件 DLL 拖进去后重启服务器: $pluginDir"
+            Write-Warn2 '只装可信来源的插件;本工具不会自动下载任意 DLL。'
+        } elseif ($choice -eq '4') {
+            $num = Read-PilotInput '输入插件序号'
+            if ($num -match '^\d+$' -and [int]$num -ge 1 -and [int]$num -le $plugins.Count) {
+                $file = $plugins[[int]$num - 1]
+                if (-not (Test-PathInsideRoot $file.FullName $pluginDir)) { Show-PilotError 'USP014' $file.FullName; continue }
+                try {
+                    if ($file.Name -match '\.disabled$') { Rename-Item -LiteralPath $file.FullName -NewName ($file.Name -replace '\.disabled$', ''); Write-Ok '已启用,重启生效' }
+                    else { Rename-Item -LiteralPath $file.FullName -NewName ($file.Name + '.disabled'); Write-Ok '已禁用,重启生效' }
+                } catch { Show-PilotError 'USP012' $_.Exception.Message }
+            } else { Show-PilotError 'USP008' '序号不合法' }
+        } elseif ($choice -eq '5') {
+            Write-Host 'OpenMod 为第三方框架,本工具不自动下载/安装(避免任意 DLL 风险)。手动安装指引见 docs/OpenMod与插件说明.md;装之前先备份,确认与当前游戏版本兼容。'
+        } elseif ($choice -eq '6') { return }
+    }
+}
+
+# ---------------- 备份 / 回档 / 导入导出 ----------------
+function Get-BackupDir { $d = Join-Path $script:Root 'backups'; if (-not (Test-Path -LiteralPath $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }; return $d }
+function Get-InstanceBackups {
+    # 备份文件名分隔符边界精确匹配:<id>-yyyyMMdd-HHmmss.zip,防 MyServer 误匹配 MyServer-2 的备份(H3)
+    param([string]$Id)
+    $pattern = '^' + [regex]::Escape($Id) + '-\d{8}-\d{6}\.zip$'
+    return @(Get-ChildItem -LiteralPath (Get-BackupDir) -Filter '*.zip' -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -match $pattern } | Sort-Object LastWriteTime -Descending)
+}
+function Invoke-Backup {
+    param($Cfg, [string]$Reason = '手动')
+    $inst = Get-CurrentInstance $Cfg
+    if ($null -eq $inst) { Show-PilotError 'USP011' '没有实例'; return $null }
+    $dir = Get-InstanceDir $Cfg $inst.id
+    $serversDir = Join-Path (Get-U3dsPath $Cfg) 'Servers'
+    if (-not (Test-PathInsideRoot $dir $serversDir)) { Show-PilotError 'USP014' $dir; return $null }
+    if (-not (Test-Path -LiteralPath $dir)) { Show-PilotError 'USP011' '实例目录不存在,还没生成过配置/存档'; return $null }
+    if ($null -ne (Get-ServerProcess $Cfg $inst.id)) { Write-Warn2 '服务器运行中备份可能不一致,建议先在控制台 save;继续备份...' }
+    $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+    $zip = Join-Path (Get-BackupDir) ("{0}-{1}.zip" -f $inst.id, $stamp)
+    if (-not (Test-PathInsideRoot $zip (Get-BackupDir))) { Show-PilotError 'USP014' $zip; return $null }
+    try {
+        Compress-Archive -Path (Join-Path $dir '*') -DestinationPath $zip -Force
+        Write-Ok "备份完成($Reason): $zip"
+        $keep = 5; if ($Cfg.backupKeep) { $keep = [int]$Cfg.backupKeep }
+        if ($keep -lt 1) { $keep = 1 }
+        $old = @(Get-InstanceBackups $inst.id | Select-Object -Skip $keep)
+        foreach ($f in $old) {
+            if (Test-PathInsideRoot $f.FullName (Get-BackupDir)) {
+                Remove-Item -LiteralPath $f.FullName -Force; Write-Info "已清理超额旧备份: $($f.Name)"
+            }
+        }
+        return $zip
+    } catch { Show-PilotError 'USP011' $_.Exception.Message; return $null }
+}
+function Invoke-Restore {
+    param($Cfg)
+    $inst = Get-CurrentInstance $Cfg
+    if ($null -ne (Get-ServerProcess $Cfg $inst.id)) { Write-Warn2 '请先安全停服再回档'; return $false }
+    $files = @(Get-InstanceBackups $inst.id)
+    if ($files.Count -eq 0) { Show-PilotError 'USP011' '没有该实例的备份'; return $false }
+    for ($i = 0; $i -lt $files.Count; $i++) { Write-Host ("  {0}. {1} ({2})" -f ($i + 1), $files[$i].Name, $files[$i].LastWriteTime) }
+    $num = Read-PilotInput '选择要回档的备份序号'
+    if ($num -notmatch '^\d+$' -or [int]$num -lt 1 -or [int]$num -gt $files.Count) { Show-PilotError 'USP008' '序号不合法'; return $false }
+    if (-not (Read-YesNo '回档会覆盖当前存档/配置(工具会先自动备份当前状态),确认?' $false)) { return $false }
+    $autoBackup = Invoke-Backup $Cfg '回档前自动备份'
+    if (-not $autoBackup) {
+        Show-PilotError 'USP011' '回档前自动备份失败,已中止回档(当前存档未动)'
+        return $false
+    }
+    $backupFile = $files[[int]$num - 1].FullName
+    if (-not (Test-PathInsideRoot $backupFile (Get-BackupDir))) { Show-PilotError 'USP014' $backupFile; return $false }
+    $dir = Get-InstanceDir $Cfg $inst.id
+    $serversDir = Join-Path (Get-U3dsPath $Cfg) 'Servers'
+    if (-not (Test-PathInsideRoot $dir $serversDir)) { Show-PilotError 'USP014' $dir; return $false }
+    $tempDir = Join-Path (Get-BackupDir) ('restore-tmp-' + [guid]::NewGuid().ToString('N'))
+    $oldDir = Join-Path $serversDir ('.restore-old-' + [guid]::NewGuid().ToString('N'))
+    try {
+        # 先解到临时目录并校验每个条目不穿越,再整体替换(H3)
+        New-Item -ItemType Directory -Path $tempDir -Force | Out-Null
+        try { Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction Stop } catch { }
+        $archive = [System.IO.Compression.ZipFile]::OpenRead($backupFile)
+        try {
+            foreach ($entry in $archive.Entries) {
+                $entryName = $entry.FullName
+                if ($entryName -match '^[a-zA-Z]:' -or $entryName.StartsWith('/') -or $entryName.StartsWith('\')) {
+                    throw "备份条目路径不安全,已拒绝回档: $entryName"
+                }
+                $destPath = [System.IO.Path]::GetFullPath((Join-Path $tempDir $entryName))
+                if (-not (Test-PathInsideRoot $destPath $tempDir -AllowEqual)) {
+                    throw "备份条目穿越目标目录,已拒绝回档: $entryName"
+                }
+            }
+        } finally { $archive.Dispose() }
+        Expand-Archive -LiteralPath $backupFile -DestinationPath $tempDir -Force
+        if (-not (Test-Path -LiteralPath $serversDir)) { New-Item -ItemType Directory -Path $serversDir -Force | Out-Null }
+        $hadOld = Test-Path -LiteralPath $dir
+        if ($hadOld) { Move-Item -LiteralPath $dir -Destination $oldDir -Force }
+        try {
+            Move-Item -LiteralPath $tempDir -Destination $dir -Force
+        } catch {
+            if ($hadOld -and (Test-Path -LiteralPath $oldDir) -and -not (Test-Path -LiteralPath $dir)) {
+                Move-Item -LiteralPath $oldDir -Destination $dir -Force
+            }
+            throw
+        }
+        if ($hadOld -and (Test-Path -LiteralPath $oldDir)) {
+            if (Test-PathInsideRoot $oldDir $serversDir) { Remove-Item -LiteralPath $oldDir -Recurse -Force }
+        }
+        Write-Ok '回档完成,启动服务器验证存档'
+        return $true
+    } catch {
+        Show-PilotError 'USP011' $_.Exception.Message
+        return $false
+    } finally {
+        if (Test-Path -LiteralPath $tempDir) {
+            if (Test-PathInsideRoot $tempDir (Get-BackupDir)) { Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue }
+        }
+    }
+}
+function Invoke-ImportServer {
+    param($Cfg)
+    $path = Read-PilotInput '输入已有 U3DS 目录路径(里面应有 ServerHelper.bat 和 Servers 文件夹)'
+    $path = $path.Trim('"')
+    if (-not (Test-Path -LiteralPath (Join-Path $path 'ServerHelper.bat'))) { Show-PilotError 'USP009' '该目录下没有 ServerHelper.bat,不是 U3DS 目录'; return }
+    $Cfg.u3dsPath = $path
+    $serversDir = Join-Path $path 'Servers'
+    $found = @()
+    if (Test-Path -LiteralPath $serversDir) {
+        foreach ($d in (Get-ChildItem -LiteralPath $serversDir -Directory)) {
+            if (Test-ValidServerId $d.Name) { $found += $d.Name }
+        }
+    }
+    foreach ($id in $found) {
+        if ($null -eq (Get-Instance $Cfg $id)) {
+            $port = 27015
+            $cmds = Read-Commands (Join-Path (Join-Path (Join-Path $serversDir $id) 'Server') 'Commands.dat')
+            if ($cmds.Map['Port'] -match '^\d+$') {
+                $parsedPort = [int]$cmds.Map['Port']
+                if ($parsedPort -ge 1024 -and $parsedPort -le 65534) { $port = $parsedPort }
+            }
+            $Cfg.instances = @($Cfg.instances) + [pscustomobject]@{ id = $id; port = $port; internet = $false; difficultyNote = 'Normal' }
+        }
+    }
+    if ($found.Count -gt 0) { $Cfg.currentInstance = $found[0] }
+    Save-Config $Cfg
+    Write-Ok "已纳管已有服务器: $path;发现实例: $($found -join ', ')"
+}
+function Invoke-ExportInstance {
+    param($Cfg)
+    Write-Warn2 '导出包会包含服务器密码与 GSLT(Login_Token)等敏感配置。生成后不要公开分享、不要上传到公开网盘;迁移完成请删除导出包。'
+    if (-not (Read-YesNo '确认生成导出包(包含密码/GSLT)?' $false)) { Write-Info '已取消导出'; return $false }
+    $zip = Invoke-Backup $Cfg '导出/迁移'
+    if ($zip) {
+        Write-Host '迁移方法: 在新电脑放好本工具->一键开服下载服务器->停服->把此 zip 解压到 U3DS/Servers/<实例名>/ ->管理面板切换到同名实例。'
+        Write-Warn2 '导出包含密码/GSLT 等敏感配置,不要公开分享。'
+        return $true
+    }
+    return $false
+}
+
+# ---------------- 日志 / 诊断 / 性能 ----------------
+function Show-LogTail {
+    param($Cfg)
+    $log = Get-LatestLogFile $Cfg
+    if (-not $log) { Show-PilotError 'USP015' '未找到日志文件,服务器可能还没启动过'; return }
+    Write-Info "日志文件: $log"
+    Get-Content -LiteralPath $log -Tail 80 -Encoding UTF8 | ForEach-Object { Write-Host $_ }
+}
+function Invoke-LogDiagnosis {
+    param($Cfg)
+    $log = Get-LatestLogFile $Cfg
+    if (-not $log) { Show-PilotError 'USP015' '未找到日志文件'; return }
+    $text = ''
+    try { $text = Get-Content -LiteralPath $log -Tail 1000 -Encoding UTF8 | Out-String } catch { Show-PilotError 'USP015' $_.Exception.Message; return }
+    Write-Title '日志自动诊断'
+    $found = 0
+    $rules = @(
+        @{ Pattern = '(?i)Loading level: 100%'; Level = 'OK'; Msg = '服务器已加载完成(就绪标志 Loading level: 100%)。' },
+        @{ Pattern = '(?i)(port.*(in use|already|bind)|failed to bind|SocketException)'; Level = 'ERR'; Msg = '疑似端口占用:在配置向导换端口(两个连续 UDP),或关闭占用程序。错误码 USP006。' },
+        @{ Pattern = '(?i)(workshop.*(fail|error)|failed to download.*(mod|workshop)|File_IDs)'; Level = 'ERR'; Msg = '疑似 Workshop 模组下载/加载失败:核对模组 ID 是否有效、地图模组是否填了地图名;删掉问题模组后重启验证。' },
+        @{ Pattern = '(?i)(Commands\.dat|config.*(error|invalid)|failed to parse)'; Level = 'ERR'; Msg = '疑似配置错误:检查 Commands.dat 格式,或用 .bak 备份恢复;改配置前先停服。错误码 USP007。' },
+        @{ Pattern = '(?i)(login token|GSLT|game server login|anonymous.*(not|no).*list)'; Level = 'ERR'; Msg = '疑似 GSLT 问题:Internet 列表需要有效 GSLT;朋友联机可改用 LAN+Server Code,无需 GSLT。不要把 GSLT 发给任何人。' },
+        @{ Pattern = '(?i)(map.*not found|failed to load.*level|level.*not found)'; Level = 'ERR'; Msg = '疑似地图不存在:地图名拼写/大小写,或 Workshop 地图模组未添加/未下载完。' },
+        @{ Pattern = '(?i)(rocket.*(error|fail)|plugin.*(error|exception))'; Level = 'ERR'; Msg = '疑似 Rocket/插件报错:逐个禁用插件排查;确认插件与当前游戏/Rocket 版本兼容。错误码 USP012。' }
+    )
+    foreach ($rule in $rules) {
+        if ($text -match $rule.Pattern) {
+            $found++
+            if ($rule.Level -eq 'OK') { Write-Ok $rule.Msg } else { Write-Warn2 $rule.Msg }
+        }
+    }
+    if ($found -eq 0) { Write-Info '未匹配到常见报错关键词。请查看完整日志尾部,或导出诊断报告提 Issue。' }
+}
+function Protect-SensitiveText {
+    # 诊断脱敏(S3):Server Code、任意位置 token/password 键值、所有盘符 Users 路径、IP、Steam64ID
+    param([string]$Text)
+    if (-not $Text) { return '' }
+    $t = $Text
+    $t = $t -replace '(?im)^\s*(Login_Token|Password)\s+.*$', '$1 ***已脱敏***'
+    $t = [regex]::Replace($t, '(?i)("(?:login_token|token|password|passwd|pwd|gslt|secret)"\s*:\s*")[^"]*(")', '$1***已脱敏***$2')
+    $t = [regex]::Replace($t, '(?i)\b(login_token|token|password|passwd|pwd|gslt|secret)\b(\s*[:=]\s*|\s+)(\S+)', '$1$2***已脱敏***')
+    $t = [regex]::Replace($t, '(?i)(server\s*code\s*[:：]?\s*)[A-Za-z0-9-]{4,32}', '$1***已脱敏***')
+    $t = $t -replace '[A-Fa-f0-9]{32,}', '***已脱敏***'
+    $t = $t -replace '(?i)[A-Z]:\\Users\\[^\\\s]+', '***:\Users\***'
+    if ($env:USERNAME -and $env:USERNAME.Length -ge 3) {
+        $t = $t -replace [regex]::Escape($env:USERNAME), '***用户***'
+    }
+    $t = $t -replace '\b(?:\d{1,3}\.){3}\d{1,3}\b', '***IP***'
+    $t = $t -replace '\b7656\d{13}\b', '***Steam64ID***'
+    $t = $t -replace '\b\d{17}\b', '***Steam64ID***'
+    return $t
+}
+function Export-DiagnosticReport {
+    param($Cfg)
+    $dir = Join-Path $script:Root 'diagnostics'
+    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+    $report = Join-Path $dir ("诊断报告-$stamp.txt")
+    $inst = Get-CurrentInstance $Cfg
+    $lines = @()
+    $lines += "UnturnedServerPilot 诊断报告 $stamp"
+    $lines += "PowerShell: $($PSVersionTable.PSVersion)"
+    try { $lines += "系统: $((Get-CimInstance Win32_OperatingSystem).Caption)" } catch { }
+    $lines += "工具路径含中文: $($script:Root -match '[^\x00-\x7F]'); 含空格: $($script:Root -match '\s')"
+    $lines += "当前实例: $($inst.id); 端口: $($inst.port); Internet模式: $($inst.internet)"
+    $lines += "服务器运行中: $($null -ne (Get-ServerProcess $Cfg))"
+    $lines += "下载源设置: $($Cfg.downloadSource)"
+    $lines += ''
+    $lines += '--- Commands.dat(已脱敏) ---'
+    $cmdPath = Get-CommandsPath $Cfg $inst.id
+    if (Test-Path -LiteralPath $cmdPath) { $lines += Protect-SensitiveText (Get-Content -LiteralPath $cmdPath -Raw -Encoding UTF8) }
+    else { $lines += '(不存在)' }
+    $lines += ''
+    $lines += '--- 工具日志尾部(已脱敏) ---'
+    if (Test-Path -LiteralPath $script:LogFile) { $lines += Protect-SensitiveText ((Get-Content -LiteralPath $script:LogFile -Tail 100 -Encoding UTF8) | Out-String) }
+    $lines += ''
+    $lines += '--- 服务器日志尾部(已脱敏) ---'
+    $log = Get-LatestLogFile $Cfg
+    if ($log) { $lines += Protect-SensitiveText ((Get-Content -LiteralPath $log -Tail 150 -Encoding UTF8) | Out-String) }
+    else { $lines += '(未找到服务器日志)' }
+    $text = Protect-SensitiveText ($lines -join "`r`n")
+    [System.IO.File]::WriteAllText($report, $text, (New-Object System.Text.UTF8Encoding($true)))
+    Write-Ok "诊断报告已导出(已脱敏 GSLT/密码/Server Code/IP/Steam64ID/用户路径): $report"
+    Write-Info '提 Issue 时附上此文件即可;发送前建议自己再扫一眼。'
+}
+function Show-Performance {
+    param($Cfg)
+    $proc = Get-ServerProcess $Cfg
+    if ($null -eq $proc) { Write-Host '服务器状态: 已停止' -ForegroundColor Gray; return }
+    $uptime = (Get-Date) - $proc.StartTime
+    Write-Host '服务器状态: 运行中' -ForegroundColor Green
+    Write-Host ("  PID: {0}; 内存约 {1:N0} MB; 已运行 {2} 小时 {3} 分钟" -f $proc.Id, ($proc.WorkingSet64 / 1MB), [int]$uptime.TotalHours, $uptime.Minutes)
+    try {
+        $cpu1 = $proc.TotalProcessorTime.TotalMilliseconds
+        Start-Sleep -Seconds 1
+        $proc.Refresh()
+        $cpu2 = $proc.TotalProcessorTime.TotalMilliseconds
+        $pct = [math]::Round((($cpu2 - $cpu1) / 1000 / $env:NUMBER_OF_PROCESSORS) * 100, 1)
+        Write-Host ("  CPU 约 {0}% (1秒采样估算)" -f $pct)
+    } catch { Write-Warn2 'CPU 采样失败(不影响服务器)' }
+}
+
+# ---------------- 防火墙 / UPnP / 加入信息 / 定时任务 / 监控 ----------------
+function Invoke-FirewallRule {
+    param($Cfg)
+    $inst = Get-CurrentInstance $Cfg
+    $p1 = [int]$inst.port; $p2 = $p1 + 1
+    $program = Join-Path (Get-U3dsPath $Cfg) 'Unturned.exe'
+    Write-Host "将添加 Windows 防火墙入站规则: UDP $p1,$p2,仅限程序 $program(仅 Internet/端口转发场景需要;LAN+Server Code 一般不需要)。"
+    if (-not (Read-YesNo '确认添加?需要管理员权限,会弹 UAC' $false)) { return $false }
+    $ruleName = "UnturnedServerPilot UDP $p1-$p2"
+    try {
+        if (Test-IsAdmin) {
+            & netsh advfirewall firewall add rule "name=$ruleName" dir=in action=allow protocol=UDP "localport=$p1,$p2" "program=$program" | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "netsh 退出码 $LASTEXITCODE" }
+        } else {
+            $programEscaped = $program -replace "'", "''"
+            $inner = "& netsh advfirewall firewall add rule 'name=$ruleName' dir=in action=allow protocol=UDP 'localport=$p1,$p2' 'program=$programEscaped'; exit `$LASTEXITCODE"
+            $encoded = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($inner))
+            $proc = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-EncodedCommand', $encoded) -Verb RunAs -Wait -PassThru
+            if ($proc.ExitCode -ne 0) { throw "提权进程退出码 $($proc.ExitCode)(netsh 可能失败)" }
+        }
+        Write-Ok "防火墙规则已添加: UDP $p1,$p2(仅限 Unturned.exe)"
+        return $true
+    } catch { Show-PilotError 'USP013' $_.Exception.Message; return $false }
+}
+function Show-UpnpGuide {
+    param($Cfg)
+    $inst = Get-CurrentInstance $Cfg
+    Write-Title '端口转发 / UPnP 引导(工具不会自动改你的路由器)'
+    Write-Host "朋友联机优先用 LAN+Server Code,零转发零设置。"
+    Write-Host "若要 Internet 公开列表: 1) 路由器里把 UDP $($inst.port) 和 $([int]$inst.port + 1) 转发到本机局域网 IP;"
+    Write-Host '2) 或在路由器开启 UPnP 后由游戏尝试自动映射(不同路由器效果不一);'
+    Write-Host '3) 校园网/公司网通常无法转发,请改用 Server Code;'
+    Write-Host '4) 本机防火墙规则可在菜单里添加(需管理员)。'
+    try {
+        $ips = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction Stop | Where-Object { $_.IPAddress -notmatch '^127\.' -and $_.IPAddress -notmatch '^169\.254\.' } | Select-Object -ExpandProperty IPAddress
+        Write-Host ("本机局域网 IP 参考: {0}" -f ($ips -join ', '))
+    } catch { }
+}
+function Copy-JoinInfo {
+    param($Cfg)
+    $inst = Get-CurrentInstance $Cfg
+    $cmds = (Read-Commands (Get-CommandsPath $Cfg $inst.id)).Map
+    $code = Find-ServerCode $Cfg
+    $lines = @()
+    $lines += "Unturned 服务器: $($cmds['Name'])"
+    if ($inst.internet) { $lines += '加入: 游戏服务器浏览器搜索上面名字' }
+    elseif ($code) { $lines += "加入: 游戏 Connect 输入 Server Code: $code" }
+    else { $lines += '加入: 等服务器加载完后看控制台 Server Code,用 Connect 输入' }
+    if ($cmds['Password']) { $lines += '有密码: 请向服主索取(工具不自动复制密码)' }
+    $text = $lines -join "`r`n"
+    try { Set-Clipboard -Value $text; Write-Ok '加入信息已复制到剪贴板(不含密码/GSLT)' }
+    catch { Write-Host $text }
+}
+function Invoke-ScheduleMenu {
+    param($Cfg)
+    Write-Title '定时备份 / 定时重启(Windows 计划任务)'
+    Write-Host '说明: 通过 schtasks 创建计划任务,到点调用本脚本;电脑需开机且已登录。定时重启会先提示安全停服流程,无人值守时请慎用。'
+    Write-Host ' 1.每天定时备份  2.删除定时备份  3.崩溃自动拉起开关  4.返回'
+    $choice = Read-PilotInput '请选择'
+    $taskName = 'UnturnedServerPilot-Backup'
+    if ($choice -eq '1') {
+        $time = Read-PilotInput '每天几点备份(HH:mm,如 04:00)'
+        if ($time -notmatch '^([01]\d|2[0-3]):[0-5]\d$') { Show-PilotError 'USP008' '时间格式应为 HH:mm(00:00-23:59)'; return }
+        $scriptPath = Join-Path $script:Root 'pilot.ps1'
+        $tr = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$scriptPath`" -Action Backup -NonInteractive"
+        & schtasks /Create /TN $taskName /TR $tr /SC DAILY /ST $time /F | Out-Null
+        if ($LASTEXITCODE -eq 0) { Write-Ok "已创建每天 $time 定时备份" } else { Show-PilotError 'USP999' "schtasks 退出码 $LASTEXITCODE" }
+    } elseif ($choice -eq '2') {
+        & schtasks /Delete /TN $taskName /F | Out-Null
+        if ($LASTEXITCODE -eq 0) { Write-Ok '已删除定时备份' } else { Write-Warn2 "删除定时备份未成功或任务原本不存在(schtasks 退出码 $LASTEXITCODE)" }
+    } elseif ($choice -eq '3') {
+        $current = [bool]$Cfg.autoRestartOnCrash
+        Write-Host "当前崩溃自动拉起: $current"
+        if (Read-YesNo '切换开关?' $false) {
+            $Cfg.autoRestartOnCrash = -not $current
+            Save-Config $Cfg
+            Write-Ok "已设置为 $($Cfg.autoRestartOnCrash);开启后启动服务器会附带监控窗口,崩溃自动拉起(指数退避,10 分钟内最多 5 次;手动停服不会拉起;关掉监控窗口即停止)"
+        }
+    }
+}
+function Start-CrashMonitor {
+    param($Cfg)
+    if (-not $Cfg.autoRestartOnCrash) { return }
+    $inst = Get-CurrentInstance $Cfg
+    if ($null -eq $inst) { return }
+    if (Test-Path -LiteralPath (Get-IntentionalStopPath $inst.id)) { Write-Info '手动停服标记存在,不启动崩溃监控'; return }
+    $scriptPath = Join-Path $script:Root 'pilot.ps1'
+    Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $scriptPath + '"'), '-Action', 'Monitor', '-InstanceId', $inst.id, '-NonInteractive') | Out-Null
+    Write-Info '已打开崩溃监控窗口(指数退避拉起,10 分钟内最多 5 次;手动停服不拉起;关闭该窗口停止监控)'
+}
+function Invoke-MonitorLoop {
+    param($Cfg)
+    $inst = Get-CurrentInstance $Cfg
+    if ($null -eq $inst) { Show-PilotError 'USP008' '没有实例,监控退出'; return $false }
+    $monitorId = $inst.id
+    # 单例锁:同一实例只允许一个监控(H2)
+    $mutex = New-Object System.Threading.Mutex($false, ('Local\UnturnedServerPilot-Monitor-' + $monitorId))
+    $acquired = $false
+    try { $acquired = $mutex.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $acquired = $true }
+    if (-not $acquired) {
+        Write-Warn2 "实例 $monitorId 已有崩溃监控在运行,本窗口退出(单例锁)"
+        $mutex.Dispose()
+        return $true
+    }
+    try {
+        Write-Title "崩溃监控中: 实例 $monitorId(关闭此窗口停止监控;手动停服不会拉起)"
+        $restartTimes = @()
+        $aliveSince = $null
+        while ($true) {
+            Start-Sleep -Seconds 15
+            try { $cfgNow = Load-Config } catch { Write-Warn2 "监控读取配置失败,稍后重试: $($_.Exception.Message)"; continue }
+            if (-not $cfgNow.autoRestartOnCrash) { Write-Info '自动拉起已关闭,监控退出'; return $true }
+            if ($null -eq (Get-Instance $cfgNow $monitorId)) { Write-Warn2 "实例 $monitorId 已不存在,监控退出"; return $true }
+            $cfgNow.currentInstance = $monitorId
+            if (Test-Path -LiteralPath (Get-IntentionalStopPath $monitorId)) {
+                if ($null -eq (Get-ServerProcess $cfgNow $monitorId)) {
+                    Write-Info '检测到手动停服标记,监控不拉起并退出'
+                    return $true
+                }
+            }
+            if ($null -ne (Get-ServerProcess $cfgNow $monitorId)) {
+                if ($null -eq $aliveSince) { $aliveSince = Get-Date }
+                if (((Get-Date) - $aliveSince).TotalMinutes -ge 10) { $restartTimes = @() }
+                continue
+            }
+            $aliveSince = $null
+            $cutoff = (Get-Date).AddMinutes(-10)
+            $restartTimes = @($restartTimes | Where-Object { $_ -gt $cutoff })
+            if ($restartTimes.Count -ge 5) {
+                Show-PilotError 'USP009' '10 分钟内已自动拉起 5 次仍崩溃,停止拉起。请看服务器日志排查配置/模组问题后手动启动。'
+                return $false
+            }
+            $backoff = [math]::Min(300, 10 * [math]::Pow(2, $restartTimes.Count))
+            Write-Warn2 "检测到服务器进程消失,$backoff 秒后自动拉起(指数退避;10 分钟内第 $($restartTimes.Count + 1)/5 次)..."
+            Start-Sleep -Seconds $backoff
+            if (Test-Path -LiteralPath (Get-IntentionalStopPath $monitorId)) { Write-Info '等待期间收到手动停服标记,不拉起,监控退出'; return $true }
+            try { $cfgNow = Load-Config; $cfgNow.currentInstance = $monitorId } catch { continue }
+            if ($null -eq (Get-ServerProcess $cfgNow $monitorId)) {
+                $restartTimes += (Get-Date)
+                Start-Server $cfgNow -FromMonitor | Out-Null
+            }
+        }
+    } finally {
+        try { $mutex.ReleaseMutex() } catch { }
+        $mutex.Dispose()
+    }
+}
+function Invoke-AdminMenu {
+    param($Cfg)
+    $inst = Get-CurrentInstance $Cfg
+    Write-Title '管理员 / 白名单 / 封禁'
+    Write-Host '1. Owner 管理员: 在配置向导填 Steam64ID(写入 Commands.dat 的 Owner)。'
+    $permFile = Join-Path (Join-Path (Get-InstanceDir $Cfg $inst.id) 'Rocket') 'Permissions.config.xml'
+    if (Test-Path -LiteralPath $permFile) {
+        Write-Host "2. Rocket 权限文件已找到: $permFile"
+        if (Read-YesNo '用记事本打开编辑?' $false) { Start-Process notepad.exe -ArgumentList ('"' + $permFile + '"') }
+    } else {
+        Write-Host '2. 未找到 Rocket Permissions.config.xml: 需先启用 Rocket 并启动一次服务器生成;工具不乱造该文件格式。'
+    }
+    Write-Host '3. 白名单/封禁: 以游戏/Rocket 实际生成的文件与控制台命令为准,见 docs/使用说明.md 对应章节;不要照抄不明来源的格式。'
+    Write-Host '4. 常用控制台命令(在服务器窗口输入): save 保存, shutdown 安全停服。'
+}
+function Show-Faq {
+    Write-Title '常见问题排查'
+    Write-Host 'Q 朋友搜不到服务器? A 朋友联机用 LAN+Server Code,不用搜列表;Internet 列表需 GSLT+端口转发。'
+    Write-Host 'Q 下载很慢/失败? A Steam CDN 有国内节点;换网络、开关代理、校园网换热点;工具会自动重试(默认只用官方源,镜像需显式开启且验签名)。'
+    Write-Host 'Q 启动闪退? A 看服务器窗口报错;菜单"日志诊断";先"更新/修复服务器(validate)"。'
+    Write-Host 'Q 模组不生效? A 确认 File ID 正确、重启已下载完;地图模组还要改地图名。'
+    Write-Host 'Q 改了配置没生效? A 停服后改、重启生效;确认改的是当前实例。'
+    Write-Host 'Q 端口占用? A 配置向导换端口(两个连续 UDP)。'
+    Write-Host 'Q 存档在哪? A U3DS/Servers/<实例名>/;备份在工具 backups/。'
+    Write-Host '更多见 docs/使用说明.md 与 docs/错误码对照表.md。'
+}
+function Invoke-DownloadSourceMenu {
+    param($Cfg)
+    Write-Title '下载源设置'
+    Write-Host "当前: $($Cfg.downloadSource),镜像开关 allowMirrors=$($Cfg.allowMirrors)(默认关,只用官方源)"
+    Write-Host '说明: SteamCMD 与服务器文件走 Steam 官方 CDN(有国内节点)。镜像默认关闭,仅显式开启(opt-in)后才用于 SteamCMD zip 等合法公开文件,且解压后必须验 steamcmd.exe 的 Valve 签名,签名无效拒绝运行。'
+    Write-Host ' 1.Auto(测速择优,需开启镜像)  2.Official(只用官方,推荐)  3.Manual(按 mirrors 顺序,需开启镜像)  4.测速官方源  5.返回'
+    $choice = Read-PilotInput '请选择'
+    if ($choice -eq '1' -or $choice -eq '3') {
+        Write-Warn2 '开启镜像意味着 SteamCMD zip 可能来自第三方源。工具会验 Valve 签名兜底,但仍建议只填可信 https 镜像前缀。'
+        if (-not (Read-YesNo '确认显式开启镜像(opt-in)?' $false)) { Write-Info '已取消,保持官方源'; return }
+        $Cfg.allowMirrors = $true
+        $Cfg.downloadSource = if ($choice -eq '1') { 'Auto' } else { 'Manual' }
+        Save-Config $Cfg
+        Write-Ok "已开启镜像并设为 $($Cfg.downloadSource)(在 pilot.json 的 mirrors 里填 https 镜像前缀)"
+    }
+    elseif ($choice -eq '2') { $Cfg.downloadSource = 'Official'; $Cfg.allowMirrors = $false; Save-Config $Cfg; Write-Ok '已设为 Official(镜像关闭)' }
+    elseif ($choice -eq '4') {
+        $ms = Measure-UrlSpeed $script:SteamCmdOfficialUrl
+        if ($ms -eq [int]::MaxValue) { Show-PilotError 'USP002' '官方源测速失败' }
+        else { Write-Ok "官方源响应约 $ms ms" }
+    }
+}
+
+# ---------------- 一键开服 / 主菜单 ----------------
+function Invoke-OneClick {
+    param($Cfg)
+    Write-Title 'UnturnedServerPilot 一键开服'
+    Write-Host '流程: 预检 -> 下载 SteamCMD -> 下载/更新服务器 -> 生成配置 -> 启动 -> 显示加入方式' -ForegroundColor Gray
+    if (-not (Invoke-Precheck $Cfg)) { Write-Warn2 '预检未通过且未确认继续,已停止。按上面提示处理后重新双击一键开服。'; return $false }
+    if (-not (Install-SteamCmd $Cfg)) { return $false }
+    $helper = Join-Path (Get-U3dsPath $Cfg) 'ServerHelper.bat'
+    if (Test-Path -LiteralPath $helper) {
+        Write-Ok '服务器文件已存在(更新请用管理面板"更新/修复服务器")'
+    } else {
+        if (-not (Invoke-SteamCmdUpdate $Cfg)) { return $false }
+    }
+    $inst = Get-CurrentInstance $Cfg
+    Ensure-InstanceConfig $Cfg $inst
+    Write-Ok "默认配置就绪: 实例 $($inst.id),地图 PEI,端口 $($inst.port)/$([int]$inst.port + 1),LAN+Server Code 朋友联机"
+    if (Start-Server $Cfg) {
+        Start-CrashMonitor $Cfg
+        Write-Host ''
+        Write-Host '开服完成! 把 Server Code 发给朋友即可加入。改名字/地图/密码:双击 管理面板.bat -> 配置向导。' -ForegroundColor Green
+        Write-Host '停服: 到服务器窗口输入 save 回车,再 shutdown 回车。' -ForegroundColor Yellow
+        return $true
+    }
+    return $false
+}
+function Show-StatusLine {
+    param($Cfg)
+    $inst = Get-CurrentInstance $Cfg
+    $proc = Get-ServerProcess $Cfg
+    if ($null -ne $proc) { Write-Host ("当前实例: {0} | 状态: 运行中 | 端口 {1}/{2}" -f $inst.id, $inst.port, ([int]$inst.port + 1)) -ForegroundColor Green }
+    else { Write-Host ("当前实例: {0} | 状态: 已停止 | 端口 {1}/{2}" -f $inst.id, $inst.port, ([int]$inst.port + 1)) -ForegroundColor Gray }
+}
+function Invoke-MainMenu {
+    param($Cfg)
+    if ($script:NonInteractive) {
+        Show-PilotError 'USP008' '管理面板菜单需要交互,不能与 -NonInteractive 一起用。请用 -Action OneClick/Start/Stop/Backup/Precheck。'
+        return $false
+    }
+    while ($true) {
+        Write-Title 'UnturnedServerPilot 管理面板'
+        Show-StatusLine $Cfg
+        Write-Host '  1. 一键开服(预检+下载+启动)      2. 启动服务器'
+        Write-Host '  3. 安全停止服务器                4. 重启服务器'
+        Write-Host '  5. 配置向导(名/地图/密码等)      6. 多实例管理'
+        Write-Host '  7. Workshop 模组                 8. Rocket / 插件'
+        Write-Host '  9. 备份 / 回档                   10. 更新 / 修复服务器'
+        Write-Host '  11. 日志查看与诊断               12. 加入信息 / 端口 / 防火墙'
+        Write-Host '  13. 管理员/白名单/封禁           14. 导入已有 / 导出迁移'
+        Write-Host '  15. 定时备份 / 崩溃拉起          16. 性能监控'
+        Write-Host '  17. 环境预检                     18. 下载源设置/测速'
+        Write-Host '  19. 常见问题排查                 20. 打开 Config.txt'
+        Write-Host '  0. 退出'
+        $choice = Read-PilotInput '请选择'
+        try {
+            switch ($choice) {
+                '1' { Invoke-OneClick $Cfg }
+                '2' { if (Start-Server $Cfg) { Start-CrashMonitor $Cfg } }
+                '3' { Stop-Server $Cfg | Out-Null }
+                '4' { if (Restart-Server $Cfg) { Start-CrashMonitor $Cfg } }
+                '5' { Invoke-ConfigWizard $Cfg }
+                '6' {
+                    Write-Host ' 1.列表 2.创建 3.切换 4.克隆当前 5.删除'
+                    $sub = Read-PilotInput '请选择'
+                    if ($sub -eq '1') { Show-Instances $Cfg }
+                    elseif ($sub -eq '2') { New-Instance $Cfg }
+                    elseif ($sub -eq '3') { Switch-Instance $Cfg }
+                    elseif ($sub -eq '4') { Clone-Instance $Cfg }
+                    elseif ($sub -eq '5') { Remove-Instance $Cfg }
+                }
+                '7' { Invoke-WorkshopMenu $Cfg }
+                '8' { Invoke-PluginMenu $Cfg }
+                '9' {
+                    Write-Host ' 1.立即备份 2.回档'
+                    $sub = Read-PilotInput '请选择'
+                    if ($sub -eq '1') { Invoke-Backup $Cfg | Out-Null }
+                    elseif ($sub -eq '2') { Invoke-Restore $Cfg }
+                }
+                '10' {
+                    if ($null -ne (Get-AnyServerProcess $Cfg)) { Write-Warn2 '更新前请先安全停服'; break }
+                    Write-Host ' 1.更新(app_update) 2.修复验证(validate,较慢)'
+                    $sub = Read-PilotInput '请选择'
+                    if ($sub -eq '1' -or $sub -eq '2') {
+                        $curInst = Get-CurrentInstance $Cfg
+                        if (Test-Path -LiteralPath (Get-InstanceDir $Cfg $curInst.id)) {
+                            $preBackup = Invoke-Backup $Cfg '更新前自动备份'
+                            if (-not $preBackup) { Write-Warn2 '更新前自动备份失败,已中止更新'; break }
+                        } else { Write-Info '实例目录尚不存在,跳过更新前备份' }
+                        if ($sub -eq '1') { Invoke-SteamCmdUpdate $Cfg | Out-Null }
+                        else { Invoke-SteamCmdUpdate $Cfg -Validate | Out-Null }
+                    }
+                    Write-Info '更新出问题回滚: 停服后用菜单 9 回档到更新前备份(存档/配置);服务器文件本身可再 validate 修复。'
+                }
+                '11' {
+                    Write-Host ' 1.日志尾部 2.自动诊断 3.导出诊断报告(脱敏)'
+                    $sub = Read-PilotInput '请选择'
+                    if ($sub -eq '1') { Show-LogTail $Cfg }
+                    elseif ($sub -eq '2') { Invoke-LogDiagnosis $Cfg }
+                    elseif ($sub -eq '3') { Export-DiagnosticReport $Cfg }
+                }
+                '12' {
+                    Write-Host ' 1.显示加入方式 2.复制加入信息 3.端口转发/UPnP引导 4.添加防火墙规则(管理员)'
+                    $sub = Read-PilotInput '请选择'
+                    if ($sub -eq '1') { Show-JoinInfo $Cfg }
+                    elseif ($sub -eq '2') { Copy-JoinInfo $Cfg }
+                    elseif ($sub -eq '3') { Show-UpnpGuide $Cfg }
+                    elseif ($sub -eq '4') { Invoke-FirewallRule $Cfg }
+                }
+                '13' { Invoke-AdminMenu $Cfg }
+                '14' {
+                    Write-Host ' 1.导入已有 U3DS 2.导出当前实例(迁移)'
+                    $sub = Read-PilotInput '请选择'
+                    if ($sub -eq '1') { Invoke-ImportServer $Cfg }
+                    elseif ($sub -eq '2') { Invoke-ExportInstance $Cfg }
+                }
+                '15' { Invoke-ScheduleMenu $Cfg }
+                '16' { Show-Performance $Cfg }
+                '17' { Invoke-Precheck $Cfg | Out-Null }
+                '18' { Invoke-DownloadSourceMenu $Cfg }
+                '19' { Show-Faq }
+                '20' {
+                    $inst = Get-CurrentInstance $Cfg
+                    $configTxt = Join-Path (Get-InstanceDir $Cfg $inst.id) 'Config.txt'
+                    if (Test-Path -LiteralPath $configTxt) { Start-Process notepad.exe -ArgumentList ('"' + $configTxt + '"'); Write-Info "已打开 $configTxt(改难度等在这里;改前停服,改后重启)" }
+                    else { Write-Warn2 'Config.txt 还不存在: 它由游戏首次启动在实例根目录生成。先启动一次服务器再来。' }
+                }
+                '0' { return $true }
+                default { Write-Warn2 '请输入菜单数字' }
+            }
+        } catch {
+            Show-PilotError 'USP999' $_.Exception.Message
+        }
+        if ($choice -ne '0') { Pause-Return }
+    }
+}
+
+# ---------------- 入口(顶层统一中文报错,失败 exit 1,bat/GUI/计划任务可感知,S4) ----------------
+$script:ExitCode = 0
+try {
+    if (-not (Test-Path -LiteralPath $script:LogDir)) { New-Item -ItemType Directory -Path $script:LogDir -Force | Out-Null }
+    $cfg = Load-Config
+    if ($InstanceId) {
+        if (-not (Test-ValidServerId $InstanceId)) {
+            Show-PilotError 'USP008' "InstanceId 不合法(只允许字母/数字/-/_): $InstanceId"
+            $script:ExitCode = 1
+        } elseif ($null -eq (Get-Instance $cfg $InstanceId)) {
+            Show-PilotError 'USP008' "实例不存在: $InstanceId"
+            $script:ExitCode = 1
+        } else {
+            $cfg.currentInstance = $InstanceId
+            Save-Config $cfg
+        }
+    }
+    if ($script:ExitCode -eq 0) {
+        $actionResult = $null
+        switch ($Action) {
+            'OneClick' { $actionResult = Invoke-OneClick $cfg }
+            'Menu' { $actionResult = Invoke-MainMenu $cfg }
+            'Start' { $actionResult = Start-Server $cfg; if ($actionResult) { Start-CrashMonitor $cfg } }
+            'Stop' { $actionResult = Stop-Server $cfg }
+            'Backup' { $actionResult = Invoke-Backup $cfg '计划任务/命令行' }
+            'Monitor' { $actionResult = Invoke-MonitorLoop $cfg }
+            'Precheck' { $actionResult = Invoke-Precheck $cfg }
+            default {
+                Show-PilotError 'USP008' "未知 Action: $Action(可用 OneClick/Menu/Start/Stop/Backup/Monitor/Precheck)"
+                $actionResult = $false
+            }
+        }
+        if (-not $actionResult) { $script:ExitCode = 1 }
+    }
+} catch {
+    Show-PilotError 'USP999' $_.Exception.Message
+    if (-not $script:NonInteractive) { Write-Host '窗口不会自动关闭,请看完上面的解决办法;日志在 logs 文件夹。' -ForegroundColor Yellow }
+    $script:ExitCode = 1
+}
+exit $script:ExitCode

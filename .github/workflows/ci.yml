@@ -7,19 +7,39 @@ on:
       - 'v*'
   pull_request:
   workflow_dispatch:
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: write
 jobs:
   windows:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Read version from pilot.json
+        id: version
+        shell: powershell
+        run: |
+          $version = (Get-Content -Raw -Path pilot.json | ConvertFrom-Json).version
+          if (-not $version) { throw "version not found in pilot.json" }
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          Write-Host "Version: $version"
       - name: Parse all PowerShell scripts with Windows PowerShell 5.1
         shell: powershell
         run: |
           $failed = $false
           Get-ChildItem -Recurse -Filter *.ps1 | ForEach-Object {
+            $file = $_.FullName
             $tokens = $null; $errors = $null
-            [void][System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$tokens, [ref]$errors)
-            if ($errors -and $errors.Count -gt 0) { $failed = $true; Write-Host "::error::$($_.FullName) $($errors[0].Message)" }
+            [void][System.Management.Automation.Language.Parser]::ParseFile($file, [ref]$tokens, [ref]$errors)
+            if ($errors -and $errors.Count -gt 0) {
+              $failed = $true
+              foreach ($parseError in $errors) {
+                Write-Host "::error file=$file,line=$($parseError.Extent.StartLineNumber)::$($parseError.Message)"
+                Write-Host "${file}:$($parseError.Extent.StartLineNumber): $($parseError.Message)"
+              }
+            }
           }
           if ($failed) { exit 1 }
       - name: Compile GUI with csc.exe
@@ -30,12 +50,22 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Package release
         shell: powershell
-        run: powershell -ExecutionPolicy Bypass -File tools\打包Release.ps1 -Version 1.0.3
+        run: powershell -ExecutionPolicy Bypass -File tools\打包Release.ps1 -Version ${{ steps.version.outputs.version }}
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: UnturnedServerPilot-v1.0.3
+          name: UnturnedServerPilot-v${{ steps.version.outputs.version }}
           path: |
-            release/UnturnedServerPilot-v1.0.3.zip
-            release/UnturnedServerPilot-v1.0.3.zip.sha256.txt
+            release/UnturnedServerPilot-v${{ steps.version.outputs.version }}.zip
+            release/UnturnedServerPilot-v${{ steps.version.outputs.version }}.zip.sha256.txt
+            UnturnedServerPilot.exe
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          prerelease: true
+          fail_on_unmatched_files: true
+          files: |
+            release/UnturnedServerPilot-v${{ steps.version.outputs.version }}.zip
+            release/UnturnedServerPilot-v${{ steps.version.outputs.version }}.zip.sha256.txt
             UnturnedServerPilot.exe

@@ -1,0 +1,26 @@
+name: CI
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Parse all PowerShell scripts with Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          $failed = $false
+          Get-ChildItem -Recurse -Filter *.ps1 | ForEach-Object {
+            $tokens = $null; $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$tokens, [ref]$errors)
+            if ($errors -and $errors.Count -gt 0) { $failed = $true; Write-Host "::error::$($_.FullName) $($errors[0].Message)" } else { Write-Host "OK $($_.FullName)" }
+          }
+          if ($failed) { exit 1 }
+      - name: Compile GUI with csc.exe
+        shell: powershell
+        run: |
+          $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+          & $csc /nologo /target:winexe /out:UnturnedServerPilot.exe /reference:System.Windows.Forms.dll /reference:System.Drawing.dll src\Program.cs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

@@ -1,9 +1,9 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="zh-CN" data-theme="light">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>UnturnedServerPilot v2.1.0 指挥台</title>
+<title>UnturnedServerPilot v2.2.0 指挥台</title>
 <script>try{var t=localStorage.getItem('pilot-theme');if(t==='light'||t==='soft'||t==='night')document.documentElement.dataset.theme=t}catch(e){}</script>
 <style>
 :root{--spring:cubic-bezier(0.34,1.56,0.64,1)}
@@ -101,6 +101,19 @@ input[type=range]{padding:0}.switch{display:flex;align-items:center;gap:8px}.swi
 .task-row{display:flex;justify-content:space-between;gap:10px;padding:8px 4px;border-bottom:1px solid var(--table-line);font-size:13px}
 .task-row .st-run{color:var(--accent2);font-weight:700}.task-row .st-ok{color:#10b981;font-weight:700}.task-row .st-err{color:#ef4444;font-weight:700}
 #drawerLog{height:220px;overflow:auto;background:rgba(8,15,30,.88);color:#dbeafe;border-radius:14px;padding:12px;font-family:Consolas,monospace;font-size:12px;white-space:pre-wrap;word-break:break-all;margin-top:10px}
+.hero{position:relative;overflow:hidden;border-radius:26px;padding:26px;margin-bottom:16px;background:var(--card);backdrop-filter:blur(24px) saturate(1.7);border:1px solid var(--border);box-shadow:0 20px 48px var(--shadow),inset 0 1px 0 var(--sheen)}
+.orb{display:inline-block;width:16px;height:16px;border-radius:50%;background:#94a3b8;animation:breathe 2.2s ease-in-out infinite;vertical-align:-2px;margin-right:8px}
+.orb.on{background:#10b981;box-shadow:0 0 0 8px rgba(16,185,129,.16)}
+@keyframes breathe{0%,100%{transform:scale(1)}50%{transform:scale(1.22)}}
+.pill{display:inline-block;padding:5px 12px;border-radius:99px;background:var(--card2);border:1px solid var(--border);margin:3px;font-size:13px}
+.skel{height:18px;border-radius:9px;margin:10px 0;background:linear-gradient(100deg,var(--secondary) 40%,var(--sheen) 50%,var(--secondary) 60%);background-size:200% 100%;animation:shimmer 1.4s infinite}
+@keyframes shimmer{from{background-position:180% 0}to{background-position:-20% 0}}
+.empty{text-align:center;color:var(--muted);padding:22px}.empty svg{opacity:.65}
+.chip{border:1px solid var(--border);background:var(--card2);color:var(--text);border-radius:99px;padding:6px 13px;cursor:pointer;margin:2px}
+.chip.active{background:linear-gradient(135deg,var(--accent),var(--accent2));color:#fff}
+.lamp{display:inline-block;width:11px;height:11px;border-radius:50%;margin-right:7px}.lamp.green{background:#10b981}.lamp.yellow{background:#f59e0b}.lamp.red{background:#ef4444}.lamp.circuit{background:#7c3aed}
+#cmdSuggest{display:flex;flex-wrap:wrap;gap:4px;margin:4px 0}
+#chartTip{position:absolute;pointer-events:none;background:var(--card2);border:1px solid var(--border);border-radius:10px;padding:6px 10px;font-size:12px;display:none;z-index:5}
 @media(max-width:760px){.layout{flex-direction:column}nav{width:auto;flex:none}main{padding:14px}}
 @media(prefers-reduced-motion:reduce){*{animation-duration:.01ms!important;transition-duration:.01ms!important}}
 </style>
@@ -108,13 +121,16 @@ input[type=range]{padding:0}.switch{display:flex;align-items:center;gap:8px}.swi
 <body>
 <div class="layout">
 <nav>
-<h1>UnturnedServerPilot</h1><div class="sub">v2.1.0 本地指挥台 · 仅本机</div>
+<h1>UnturnedServerPilot</h1><div class="sub">v2.2.0 本地指挥台 · 仅本机</div>
 <button data-page="overview" class="page-btn active">总览与实时控制台</button>
 <button data-page="config" class="page-btn">可视化配置中心</button>
 <button data-page="workshop" class="page-btn">Workshop 模组管理</button>
 <button data-page="players" class="page-btn">玩家与权限管理</button>
 <button data-page="metrics" class="page-btn">性能监控与联机诊断</button>
 <button data-page="backup" class="page-btn">备份与计划任务</button>
+<button data-page="network" class="page-btn">网络链路与下载</button>
+<button data-page="files" class="page-btn">文件管理</button>
+<button data-page="rocket" class="page-btn">RocketMod 与插件</button>
 <div class="theme-row" role="group" aria-label="主题">
 <button data-theme-btn="light" onclick="setTheme('light')">亮色通透</button>
 <button data-theme-btn="soft" onclick="setTheme('soft')">护眼柔光</button>
@@ -125,6 +141,10 @@ input[type=range]{padding:0}.switch{display:flex;align-items:center;gap:8px}.swi
 </nav>
 <main>
 <section id="overview" class="page active">
+<div class="hero"><div class="big"><span id="heroOrb" class="orb"></span><span id="heroTitle">Unturned 指挥台</span></div>
+<div id="heroPills"><span class="pill">读取状态中…</span></div>
+<div style="margin-top:10px"><button class="btn green" onclick="act('oneclick')">一键开服</button><button class="btn secondary" onclick="copyCard('code')">复制 Server Code 入服</button><button class="btn secondary" onclick="copyCard('vpn')">复制虚拟局域网直连</button></div>
+<div class="skel" id="heroSkel"></div></div>
 <div class="grid">
 <div class="card"><h2>服务器状态</h2><div class="big"><span id="dot" class="dot"></span><span id="stateText">读取中</span></div>
 <label>当前实例</label><select id="instanceSel"></select>
@@ -154,8 +174,11 @@ input[type=range]{padding:0}.switch{display:flex;align-items:center;gap:8px}.swi
 <button class="btn" onclick="instanceOp('template')">从模板创建</button>
 <button class="btn secondary" onclick="instanceOp('clone')">克隆来源实例</button>
 <p class="muted">新建/模板/克隆只创建实例目录与配置，不会自动切换或启动；创建后在上方卡片点「切换」。</p></div>
-<div class="card"><h2>实时日志</h2><div id="log">加载中…</div>
-<div class="row"><input id="cmdInput" placeholder="输入游戏指令，如 say 你好（托管模式直接生效）" onkeydown="if(event.key==='Enter')sendCmd()"><button class="btn" style="flex:0 0 130px" onclick="sendCmd()">发送指令</button></div></div>
+<div class="card"><h2>实时日志</h2>
+<div><button class="chip log-chip active" data-f="all" onclick="setLogFilter('all')">全部</button><button class="chip log-chip" data-f="player" onclick="setLogFilter('player')">玩家</button><button class="chip log-chip" data-f="error" onclick="setLogFilter('error')">报错</button><button class="chip log-chip" data-f="chat" onclick="setLogFilter('chat')">聊天</button>
+<label class="switch" style="display:inline-flex"><input type="checkbox" id="pauseScroll"> 暂停自动滚屏</label></div>
+<div id="log">加载中…</div>
+<div class="row"><input id="cmdInput" placeholder="输入游戏指令，如 say 你好（托管模式直接生效）" onkeydown="cmdKey(event)" oninput="cmdSuggest()" autocomplete="off"><button class="btn" style="flex:0 0 130px" onclick="sendCmd()">发送指令</button></div><div id="cmdSuggest"></div></div>
 </section>
 
 <section id="config" class="page"><div class="card"><h2>可视化配置中心</h2>
@@ -176,6 +199,7 @@ input[type=range]{padding:0}.switch{display:flex;align-items:center;gap:8px}.swi
 <div><label>掉落倍率 Items.Spawn_Chance 0-1</label><input type="number" id="cfgLoot" min="0" max="1" step="0.01"></div>
 <div><label>僵尸密度/倍率（Config 中现有键）</label><input type="number" id="cfgZombie" min="0" max="10" step="0.01"></div>
 </div>
+<h3>玩法预设（应用前看摘要）</h3><div id="presetList"><div class="skel"></div></div>
 <button class="btn green" onclick="saveConfig()">保存配置（自动备份）</button>
 <button class="btn secondary" onclick="loadConfig()">重新读取</button></div></section>
 
@@ -185,7 +209,7 @@ input[type=range]{padding:0}.switch{display:flex;align-items:center;gap:8px}.swi
 <div id="wsList"></div>
 <h3>合集码导入 / 导出</h3><textarea id="wsCode" rows="3" placeholder="合集码（Base64，含 ID 与备注）"></textarea>
 <button class="btn secondary" onclick="wsExport()">导出合集码</button><button class="btn secondary" onclick="wsImport()">导入合集码</button>
-<p class="muted">备注保存在实例目录 pilot-workshop-notes.json（工具元数据）；模组 ID 写入游戏的 WorkshopDownloadConfig.json，重启后下载。地图模组还要在配置中心改地图名。</p></div></section>
+<button class="btn secondary" onclick="wsRetry()">重试失败模组下载（仅失败 ID）</button><p class="muted">备注保存在实例目录 pilot-workshop-notes.json（工具元数据）；模组 ID 写入游戏的 WorkshopDownloadConfig.json，重启后下载。地图模组还要在配置中心改地图名。</p></div></section>
 
 <section id="players" class="page"><div class="card"><h2>玩家与权限管理</h2>
 <p class="muted">在线玩家与上线时长从服务器日志解析（尽力而为，日志格式变化时可能漏报）。管理员/白名单/解封写 Server 目录下对应 .dat 名单并备份；踢出/封禁通过托管控制台指令发送，托管模式下直接生效。</p>
@@ -202,7 +226,7 @@ input[type=range]{padding:0}.switch{display:flex;align-items:center;gap:8px}.swi
 <div id="lists"></div></div></section>
 
 <section id="metrics" class="page"><div class="grid">
-<div class="card"><h2>性能监控（2 秒采样）</h2><svg id="chart" width="100%" height="160" viewBox="0 0 600 160" preserveAspectRatio="none" style="background:var(--input);border-radius:12px"></svg><div id="metricText" class="muted"></div></div>
+<div class="card"><h2>性能监控（2 秒采样）</h2><div style="position:relative"><div id="chartTip"></div><svg id="chart" onmousemove="chartHover(event)" onmouseleave="document.getElementById('chartTip').style.display='none'" width="100%" height="160" viewBox="0 0 600 160" preserveAspectRatio="none" style="background:var(--input);border-radius:12px"></svg></div><div id="metricText" class="muted"></div></div>
 <div class="card"><h2>联机诊断</h2><div id="diag">加载中…</div><button class="btn secondary" onclick="loadMetrics()">刷新诊断</button></div>
 </div></section>
 
@@ -230,6 +254,20 @@ input[type=range]{padding:0}.switch{display:flex;align-items:center;gap:8px}.swi
 <button class="btn secondary" onclick="scheduleDelete()">删除定时备份</button>
 <button class="btn secondary" onclick="crashSave()">保存崩溃拉起开关</button>
 <p class="muted">回档会先自动备份当前状态并校验压缩包条目不穿越；请先安全停服。</p></div></section>
+<section id="network" class="page"><div class="card"><h2>网络链路与下载状态</h2><div id="netState"><div class="skel"></div><div class="skel"></div></div>
+<div class="grid"><div><label>代理模式</label><select id="proxyMode"><option value="Auto">自动</option><option value="Direct">直连国内源</option><option value="Proxy">走本地代理</option></select></div>
+<div><label>自定义 SteamCMD 加速前缀（https，可空）</label><input id="steamPrefix" placeholder="https://gh-proxy.example/"></div>
+<div><label>自定义 GitHub 加速前缀（https，可空）</label><input id="ghPrefix" placeholder="https://gh-proxy.example/"></div></div>
+<button class="btn green" onclick="saveNetwork()">保存网络设置</button><button class="btn secondary" onclick="loadNetwork()">重新测速</button>
+<p class="muted">镜像下载后仍强制校验：steamcmd.exe 须 Valve 有效签名；带 SHA256 的文件校验失败自动删 .part 切源。死代理会被识别提示。</p></div></section>
+<section id="files" class="page"><div class="card"><h2>文件管理（仅当前实例目录）</h2>
+<div class="row"><input id="fileRel" placeholder="相对路径，如 Server"><button class="btn secondary" style="flex:0 0 120px" onclick="loadFiles(fileRel.value)">打开目录</button></div>
+<div id="fileList"><div class="skel"></div></div>
+<h3>在线编辑 .dat/.json/.txt/.xml</h3><input id="editRel" placeholder="文件相对路径"><textarea id="editContent" rows="14" style="font-family:Consolas,monospace"></textarea>
+<button class="btn green" onclick="saveFile()">保存（校验 JSON/XML 并备份）</button></div></section>
+<section id="rocket" class="page"><div class="card"><h2>RocketMod 与插件</h2><div id="rocketState"><div class="skel"></div></div>
+<button class="btn green" onclick="rocketEnable()">一键启用 Extras/Rocket.Unturned</button>
+<p class="muted">插件 .dll / .dll.disabled 一键切换，重启生效；插件配置在文件管理页编辑。操作前请停服。</p></div></section>
 </main></div>
 
 <div id="toasts" aria-live="polite"></div>
@@ -317,7 +355,7 @@ function clearDoneTasks(){tasks=tasks.filter(function(t){return t.status==='runn
 function goPage(p){document.querySelectorAll('nav button.page-btn').forEach(function(x){x.classList.toggle('active',x.dataset.page===p)});
 document.querySelectorAll('.page').forEach(function(x){x.classList.toggle('active',x.id===p)});refreshPage(p)}
 document.querySelectorAll('nav button.page-btn').forEach(function(b){b.onclick=function(){goPage(b.dataset.page)}});
-function refreshPage(p){if(p==='config')loadConfig();if(p==='workshop')loadWorkshop();if(p==='players')loadPlayers();if(p==='metrics')loadMetrics();if(p==='backup')loadBackups()}
+function refreshPage(p){if(p==='config')loadConfig();if(p==='workshop')loadWorkshop();if(p==='players')loadPlayers();if(p==='metrics')loadMetrics();if(p==='backup')loadBackups();if(p==='network')loadNetwork();if(p==='files')loadFiles('');if(p==='rocket')loadRocket();if(p==='config')loadPresets()}
 
 var state=null,scheduleFilled=false,annDirty=false,rstDirty=false;
 ['annEnabled','annMinutes','annText'].forEach(function(id){document.getElementById(id).addEventListener('input',function(){annDirty=true})});
@@ -349,6 +387,10 @@ var src=document.getElementById('sourceSel'),prev=src.value;
 src.innerHTML=j.instances.map(function(i){return '<option value="'+esc(i.id)+'">'+esc(i.id)+'</option>'}).join('');
 if(prev&&j.instances.some(function(i){return i.id===prev}))src.value=prev}
 function loadState(){api('/api/state').then(function(j){state=j;
+var sk=document.getElementById('heroSkel');if(sk)sk.remove();
+document.getElementById('heroOrb').className='orb'+(j.running?' on':'');
+document.getElementById('heroTitle').textContent=j.running?'服务器运行中':'服务器已停止';
+document.getElementById('heroPills').innerHTML='<span class="pill">实例 '+esc(j.currentInstance)+'</span><span class="pill">'+esc(j.launchMode||'')+' 模式</span>'+(j.serverCode?'<span class="pill">Server Code '+esc(j.serverCode)+'</span>':'');
 var sel=document.getElementById('instanceSel');
 sel.innerHTML=j.instances.map(function(i){return '<option value="'+esc(i.id)+'"'+(i.id===j.currentInstance?' selected':'')+'>'+esc(i.id)+' · 端口 '+i.port+'/'+(i.port+1)+'</option>'}).join('');
 renderInstances(j);
@@ -388,15 +430,26 @@ function act(a){var run=function(){trackTask(actLabels[a]||a,api('/api/action','
 if(a==='stop')confirmModal('安全关服','确认安全关闭当前服务器？在线玩家将被断开。','确认关服').then(function(ok){if(ok)run()});
 else if(a==='restart')confirmModal('重启服务器','确认重启当前服务器？在线玩家将被断开。','确认重启').then(function(ok){if(ok)run()});
 else run()}
-function loadLogs(){api('/api/logs').then(function(j){var el=document.getElementById('log');
-el.innerHTML=j.lines.map(function(l){var c=/error|exception|failed/i.test(l)?'log-err':(/join|connect/i.test(l)?'log-join':(/loading level/i.test(l)?'log-load':''));return '<span class="'+c+'">'+esc(l)+'</span>'}).join('\n')||'暂无日志（服务器可能还没启动过）';
-el.scrollTop=el.scrollHeight;
+var logFilter='all',lastLogLines=[];
+function emptyHtml(msg){return '<div class="empty"><svg width="72" height="52" viewBox="0 0 72 52"><rect x="6" y="10" width="60" height="34" rx="10" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="24" cy="24" r="5" fill="currentColor"/><path d="M10 40 L28 28 L40 36 L50 29 L64 40" fill="none" stroke="currentColor" stroke-width="2"/></svg><p>'+esc(msg)+'</p></div>'}
+function setLogFilter(f){logFilter=f;document.querySelectorAll('.log-chip').forEach(function(x){x.classList.toggle('active',x.dataset.f===f)});renderLogs()}
+function renderLogs(){var el=document.getElementById('log');var lines=lastLogLines.filter(function(l){
+if(logFilter==='error')return /error|exception|failed/i.test(l);
+if(logFilter==='player')return /join|connect|disconnect|7656\d{13}/i.test(l);
+if(logFilter==='chat')return /chat|say|\[.*\].*:/i.test(l);return true});
+el.innerHTML=lines.map(function(l){var c=/error|exception|failed/i.test(l)?'log-err':(/join|connect/i.test(l)?'log-join':(/loading level/i.test(l)?'log-load':''));return '<span class="'+c+'">'+esc(l)+'</span>'}).join('\n')||'该筛选下暂无日志';
+if(!document.getElementById('pauseScroll').checked)el.scrollTop=el.scrollHeight}
+function loadLogs(){api('/api/logs').then(function(j){lastLogLines=j.lines;renderLogs();
 var d=document.getElementById('drawerLog');d.textContent=j.lines.slice(-80).join('\n')||'暂无日志';d.scrollTop=d.scrollHeight}).catch(function(e){})}
 function quick(cmd){trackTask('指令 '+cmd,api('/api/action','POST',{action:'command',command:cmd}))
 .then(function(j){toastOk(j.message||('指令已发送：'+cmd));loadLogs()})
 .catch(function(e){if(navigator.clipboard)navigator.clipboard.writeText(cmd);toastErr(new Error(e.message+'\n指令已复制：'+cmd))})}
-function sendCmd(){var v=document.getElementById('cmdInput').value.trim();if(v){quick(v);document.getElementById('cmdInput').value=''}}
-function copyCard(){api('/api/joincard').then(function(j){if(navigator.clipboard)navigator.clipboard.writeText(j.text);toastOk('好友入服卡片已复制：\n'+j.text)}).catch(toastErr)}
+function sendCmd(){var v=document.getElementById('cmdInput').value.trim();if(v){cmdHist.push(v);cmdHistIdx=-1;quick(v);document.getElementById('cmdInput').value='';cmdSuggest()}}
+function copyCard(mode){api('/api/joincard').then(function(j){var text=j.text;
+if(mode==='vpn'){if(!j.vpn||!j.vpn.length){toast('未检测到 Tailscale/ZeroTier/Radmin 虚拟局域网网卡','err');return}
+text='虚拟局域网直连入服：'+j.vpn.map(function(v){return v.kind+' '+v.ip+':'+j.port}).join(' / ')}
+else if(mode==='code'&&j.serverCode){text='Steam Server Code 入服：'+j.serverCode}
+if(navigator.clipboard)navigator.clipboard.writeText(text);toastOk('好友入服卡片已复制：\n'+text)}).catch(toastErr)}
 function loadConfig(){api('/api/config').then(function(j){var c=j.commands;document.getElementById('cfgName').value=c.Name||'';var maps=['PEI','Washington','Yukon','Russia','Germany'];if(maps.indexOf(c.Map)>=0){document.getElementById('cfgMap').value=c.Map;document.getElementById('cfgMapCustom').value=''}else{document.getElementById('cfgMapCustom').value=c.Map||''}
 document.getElementById('cfgMax').value=c.MaxPlayers||24;document.getElementById('cfgMaxVal').textContent=c.MaxPlayers||24;document.getElementById('cfgMode').value=c.Mode||'Normal';document.getElementById('cfgPort').value=c.Port||27015;document.getElementById('cfgPersp').value=c.Perspective||'Both';document.getElementById('cfgPvE').checked=!!c.PvE;document.getElementById('cfgCheats').checked=!!c.Cheats;document.getElementById('cfgOwner').value=c.Owner||'';document.getElementById('cfgCycle').value=c.Cycle||3600;
 document.getElementById('cfgLoot').value=j.gameplay.loot==null?'':j.gameplay.loot;document.getElementById('cfgLoot').disabled=j.gameplay.loot==null;document.getElementById('cfgZombie').value=j.gameplay.zombie==null?'':j.gameplay.zombie;document.getElementById('cfgZombie').disabled=j.gameplay.zombie==null;
@@ -404,7 +457,7 @@ document.getElementById('configNote').textContent=j.note}).catch(toastErr)}
 document.getElementById('cfgMax').oninput=function(){document.getElementById('cfgMaxVal').textContent=this.value};
 function saveConfig(){var body={name:cfgName.value,map:cfgMapCustom.value.trim()||cfgMap.value,maxPlayers:+cfgMax.value,mode:cfgMode.value,port:+cfgPort.value,perspective:cfgPersp.value,pve:cfgPvE.checked,cheats:cfgCheats.checked,password:cfgPassword.value,gslt:cfgGslt.value,owner:cfgOwner.value,cycle:+cfgCycle.value,loot:cfgLoot.disabled?null:+cfgLoot.value,zombie:cfgZombie.disabled?null:+cfgZombie.value};
 trackTask('保存配置',api('/api/config','POST',body)).then(function(j){toastOk(j.message);cfgPassword.value='';cfgGslt.value='';loadState()}).catch(toastErr)}
-function loadWorkshop(){api('/api/workshop').then(function(j){document.getElementById('wsList').innerHTML=j.items.length?'<table><tr><th>ID</th><th>备注</th><th></th></tr>'+j.items.map(function(i){return '<tr><td>'+esc(i.id)+'</td><td><input value="'+esc(i.note||'')+'" onchange="wsNote(\''+i.id+'\',this.value)"></td><td><button class="btn secondary" onclick="wsRemove(\''+i.id+'\')">删除</button></td></tr>'}).join('')+'</table>':'<p class="muted">暂无模组</p>'}).catch(toastErr)}
+function loadWorkshop(){api('/api/workshop').then(function(j){document.getElementById('wsList').innerHTML=j.items.length?'<table><tr><th>ID</th><th>备注</th><th></th></tr>'+j.items.map(function(i){return '<tr><td>'+esc(i.id)+'</td><td><input value="'+esc(i.note||'')+'" onchange="wsNote(\''+i.id+'\',this.value)"></td><td><button class="btn secondary" onclick="wsRemove(\''+i.id+'\')">删除</button></td></tr>'}).join('')+'</table>':emptyHtml('暂无模组，粘贴创意工坊链接添加')}).catch(toastErr)}
 function wsAdd(){trackTask('添加模组',api('/api/workshop','POST',{op:'add',text:wsInput.value})).then(function(j){toastOk(j.message);wsInput.value='';loadWorkshop()}).catch(toastErr)}
 function wsRemove(id){api('/api/workshop','POST',{op:'remove',id:id}).then(function(j){toastOk(j.message);loadWorkshop()}).catch(toastErr)}
 function wsNote(id,note){api('/api/workshop','POST',{op:'note',id:id,note:note}).then(function(j){toastOk(j.message)}).catch(toastErr)}
@@ -418,11 +471,12 @@ if(op==='ban'||op==='kick')confirmModal(op==='ban'?'封禁玩家':'踢出玩家'
 else run()}
 var hist=[];
 function loadMetrics(){api('/api/metrics').then(function(j){hist.push(j);if(hist.length>60)hist.shift();
-function line(key,max,color){if(hist.length<2)return '';var pts=hist.map(function(h,i){return (i/(59)*600)+','+(155-Math.min(1,(h[key]||0)/max)*145)}).join(' ');return '<polyline fill="none" stroke="'+color+'" stroke-width="2.5" points="'+pts+'"/>'}
+function line(key,max,color){if(hist.length<2)return '';var pts=hist.map(function(h,i){return (i/(59)*600)+','+(155-Math.min(1,(h[key]||0)/max)*145)});
+var gid='g'+key;return '<defs><linearGradient id="'+gid+'" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="'+color+'" stop-opacity="0.45"/><stop offset="1" stop-color="'+color+'" stop-opacity="0.02"/></linearGradient></defs><polygon fill="url(#'+gid+')" points="0,160 '+pts.join(' ')+' 600,160"/><polyline fill="none" stroke="'+color+'" stroke-width="2.5" points="'+pts.join(' ')+'"/>'}
 document.getElementById('chart').innerHTML=line('cpu',100,'#2563EB')+line('memMB',4096,'#10B981');
 document.getElementById('metricText').textContent=j.running?('CPU 约 '+j.cpu+'%（蓝）· 内存 '+j.memMB+' MB（绿）· 磁盘可用 '+j.diskFreeGB+' GB · 已运行 '+j.uptimeMin+' 分钟'):'服务器未运行';
 document.getElementById('diag').innerHTML=j.diag.map(function(d){return '<p><span class="dot '+(d.ok?'on':'warn')+'"></span>'+esc(d.name)+'：'+esc(d.detail)+'</p>'}).join('')}).catch(function(e){})}
-function loadBackups(){api('/api/backups').then(function(j){document.getElementById('backupList').innerHTML=j.items.length?'<table><tr><th>备份</th><th>时间</th><th>大小</th><th></th></tr>'+j.items.map(function(b){return '<tr><td>'+esc(b.name)+'</td><td>'+esc(b.time)+'</td><td>'+b.sizeMB+' MB</td><td><button class="btn secondary" onclick="restoreBk(\''+esc(b.name)+'\')">回档</button></td></tr>'}).join('')+'</table>':'<p class="muted">暂无备份</p>'}).catch(toastErr)}
+function loadBackups(){api('/api/backups').then(function(j){document.getElementById('backupList').innerHTML=j.items.length?'<table><tr><th>备份</th><th>时间</th><th>大小</th><th></th></tr>'+j.items.map(function(b){return '<tr><td>'+esc(b.name)+'</td><td>'+esc(b.time)+'</td><td>'+b.sizeMB+' MB</td><td><button class="btn secondary" onclick="restoreBk(\''+esc(b.name)+'\')">回档</button></td></tr>'}).join('')+'</table>':emptyHtml('暂无备份')}).catch(toastErr)}
 function restoreBk(name){confirmModal('回档确认','回档「'+name+'」会覆盖当前存档/配置（会先自动备份当前状态），确认？','确认回档').then(function(ok){if(!ok)return;
 trackTask('回档 '+name,api('/api/action','POST',{action:'restore',name:name}))
 .then(function(j){toastOk(j.message);loadBackups();loadState()}).catch(toastErr)})}
@@ -437,6 +491,49 @@ function restartScheduleSave(){var time=document.getElementById('rstTime').value
 if(!/^\d{1,2}:\d{2}$/.test(time)){toast('请选择重启时刻','err');return}
 trackTask('保存重启计划',api('/api/action','POST',{action:'restartSchedule',enabled:document.getElementById('rstEnabled').checked,time:time}))
 .then(function(j){toastOk(j.message||'重启计划已保存');rstDirty=false;loadState()}).catch(toastErr)}
+
+
+var cmdHist=[],cmdHistIdx=-1;
+var cmdWords=['say ','save','day','night','weather ','give ','teleport ','spy','kick ','ban ','shutdown','players','admins'];
+function cmdKey(e){var inp=document.getElementById('cmdInput');
+if(e.key==='Enter'){sendCmd();return}
+if(e.key==='ArrowUp'){e.preventDefault();if(cmdHist.length){cmdHistIdx=Math.min(cmdHist.length-1,cmdHistIdx+1);inp.value=cmdHist[cmdHist.length-1-cmdHistIdx]}}
+if(e.key==='ArrowDown'){e.preventDefault();cmdHistIdx=Math.max(-1,cmdHistIdx-1);inp.value=cmdHistIdx<0?'':cmdHist[cmdHist.length-1-cmdHistIdx]}}
+function cmdSuggest(){var v=document.getElementById('cmdInput').value.toLowerCase();
+var hits=cmdWords.filter(function(w){return !v||w.indexOf(v)===0});
+document.getElementById('cmdSuggest').innerHTML=hits.map(function(w){return '<button class="chip" onclick="document.getElementById(\'cmdInput\').value=\''+w+'\';document.getElementById(\'cmdInput\').focus()">'+esc(w.trim())+'</button>'}).join('')}
+function wsRetry(){trackTask('重试失败模组',api('/api/workshop-retry','POST',{})).then(function(j){toastOk(j.message)}).catch(toastErr)}
+function loadNetwork(){api('/api/network').then(function(j){
+proxyMode.value=j.proxyMode;steamPrefix.value=j.steamCmdPrefix||'';ghPrefix.value=j.gitHubPrefix||'';
+var d=j.download||{};
+document.getElementById('netState').innerHTML=
+'<p>代理：'+esc(j.proxy.systemProxy||'未配置系统代理')+(j.proxy.deadProxy?' <b style="color:#ef4444">（已失效死代理，建议清理或切直连）</b>':'')+'<br>本地代理端口：'+esc((j.proxy.localPorts||[]).join(', ')||'未检测到 7890/7897/10808/10809')+
+'<br>虚拟局域网：'+esc((j.vpn||[]).map(function(v){return v.kind+' '+v.ip}).join('；')||'未检测到 Tailscale/ZeroTier/Radmin')+'</p>'+
+'<table><tr><th>源</th><th>延迟</th><th>状态</th></tr>'+j.sources.map(function(s){return '<tr><td><span class="lamp '+s.level+'"></span>'+esc(s.host)+'</td><td>'+(s.ms==null?'超时':s.ms+' ms')+'</td><td>'+esc(s.level==='circuit'?'已熔断':s.level)+'</td></tr>'}).join('')+'</table>'+
+'<p class="muted">下载状态：'+esc(d.state||'idle')+' · 当前源 '+esc(d.source||'-')+' · 速率 '+(d.rateMBps||0)+' MB/s · 断点续传 '+(d.resumed?'是':'否')+' · 重试 '+(d.retries||0)+' · 校验 '+(d.verified?'✓ 已通过':'未完成')+'</p>'}).catch(toastErr)}
+function saveNetwork(){api('/api/network','POST',{proxyMode:proxyMode.value,steamCmdPrefix:steamPrefix.value.trim(),gitHubPrefix:ghPrefix.value.trim()}).then(function(j){toastOk(j.message);loadNetwork()}).catch(toastErr)}
+function loadFiles(rel){api('/api/files?rel='+encodeURIComponent(rel||'')).then(function(j){fileRel.value=j.rel||'';
+document.getElementById('fileList').innerHTML=j.items.length?'<table><tr><th>名称</th><th>大小</th><th></th></tr>'+j.items.map(function(f){
+return '<tr><td>'+(f.dir?'📁 ':'')+esc(f.name)+'</td><td>'+(f.dir?'-':f.size+' B')+'</td><td>'+(f.dir?'<button class="btn secondary" onclick="loadFiles(decodeURIComponent(\''+encodeURIComponent(f.rel)+'\'))">打开</button>':(f.editable?'<button class="btn secondary" onclick="openFile(decodeURIComponent(\''+encodeURIComponent(f.rel)+'\'))">编辑</button>':''))+'</td></tr>'}).join('')+'</table>':emptyHtml('目录为空')}).catch(toastErr)}
+function openFile(rel){api('/api/file?rel='+encodeURIComponent(rel)).then(function(j){editRel.value=j.rel;editContent.value=j.content||'';toastOk('已打开 '+j.rel)}).catch(toastErr)}
+function saveFile(){api('/api/file','POST',{rel:editRel.value,content:editContent.value}).then(function(j){toastOk(j.message)}).catch(toastErr)}
+function loadRocket(){api('/api/rocket').then(function(j){
+document.getElementById('rocketState').innerHTML='<p>Extras/Rocket.Unturned：'+(j.extrasExists?'存在':'不存在（先更新服务器文件）')+'<br>RocketMod：'+(j.enabled?'<b style="color:#10b981">已启用</b>':'未启用')+'</p>'+
+(j.plugins.length?'<table><tr><th>插件</th><th>状态</th><th></th></tr>'+j.plugins.map(function(pl){return '<tr><td>'+esc(pl.name)+'</td><td>'+(pl.enabled?'启用':'禁用')+'</td><td><button class="btn secondary" onclick="rocketToggle(\''+esc(pl.name)+'\')">'+(pl.enabled?'禁用':'启用')+'</button></td></tr>'}).join('')+'</table>':emptyHtml('暂无插件 DLL，放到 Rocket/Plugins 后刷新'))+
+(j.configs.length?'<h3>插件配置</h3>'+j.configs.map(function(c){return '<button class="chip" onclick="goPage(\'files\');openFile(decodeURIComponent(\''+encodeURIComponent(c.rel)+'\'))">'+esc(c.name)+'</button>'}).join(''):'')}).catch(toastErr)}
+function rocketEnable(){confirmModal('启用 RocketMod','将复制 U3DS/Extras/Rocket.Unturned 到 Modules，确认服务器已停服？','确认启用').then(function(ok){if(!ok)return;
+api('/api/rocket','POST',{op:'enable'}).then(function(j){toastOk(j.message);loadRocket()}).catch(toastErr)})}
+function rocketToggle(name){api('/api/rocket','POST',{op:'togglePlugin',name:name}).then(function(j){toastOk(j.message);loadRocket()}).catch(toastErr)}
+function loadPresets(){api('/api/presets').then(function(j){
+document.getElementById('presetList').innerHTML='<div class="grid">'+j.items.map(function(pr){
+return '<div class="inst-card"><div class="name">'+esc(pr.name)+'</div><p class="muted">'+esc(pr.summary)+'</p><button class="btn secondary" onclick="applyPreset(\''+pr.id+'\',\''+esc(pr.name)+'\',\''+esc(pr.summary)+'\')">应用此预设</button></div>'}).join('')+'</div>'}).catch(toastErr)}
+function applyPreset(id,name,summary){confirmModal('应用玩法预设','「'+name+'」改动摘要：'+summary+'。保存前自动备份，重启生效。','确认应用').then(function(ok){if(!ok)return;
+api('/api/presets','POST',{id:id}).then(function(j){toastOk(j.message);loadConfig()}).catch(toastErr)})}
+function chartHover(e){if(!hist.length)return;var r=e.currentTarget.getBoundingClientRect();
+var i=Math.max(0,Math.min(hist.length-1,Math.round((e.clientX-r.left)/r.width*59)));
+var h=hist[Math.min(i,hist.length-1)];var tip=document.getElementById('chartTip');
+tip.style.display='block';tip.style.left=(e.clientX-r.left+12)+'px';tip.style.top='8px';
+tip.textContent=new Date().toLocaleTimeString()+' CPU '+(h.cpu||0)+'% 内存 '+(h.memMB||0)+' MB'}
 
 /* Ctrl+K 命令面板（模糊搜索） */
 var paletteItems=[

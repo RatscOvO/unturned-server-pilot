@@ -1,5 +1,5 @@
 ﻿<#
-UnturnedServerPilot v2.1.0 - Unturned 专用服务器一键开服工具
+UnturnedServerPilot v2.2.0 - Unturned 专用服务器一键开服工具
 PowerShell 5.1 (Windows 10/11 自带), 零依赖.
 用法: 双击 一键开服.bat / 管理面板.bat; 或 powershell -File pilot.ps1 -Action Menu
 说明: 本工具不分发游戏本体; 服务器文件由 SteamCMD 从 Steam 官方 CDN 下载 (AppID 1110390).
@@ -11,7 +11,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $script:NonInteractive = [bool]$NonInteractive
-$script:Version = '2.0.0'
+$script:Version = '2.2.0'
 # 强制 TLS 1.2(旧系统默认可能协商低版本被 CDN 拒绝)
 try { [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12 } catch { }
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
@@ -108,7 +108,7 @@ function Pause-Return {
 # ---------------- 配置 pilot.json ----------------
 function Get-DefaultConfig {
     return [ordered]@{
-        version = '2.0.0'
+        version = '2.2.0'
         u3dsPath = ''            # 空 = 工具目录下 U3DS; 导入已有服务器时填其路径
         currentInstance = 'MyServer'
         downloadSource = 'Official'  # 默认只用官方源;Auto/Manual 仅在 allowMirrors=true(显式 opt-in)时生效
@@ -116,6 +116,9 @@ function Get-DefaultConfig {
         mirrors = @()                # 合法公开文件的可配置镜像列表(默认空); 例: https://ghproxy.example/ 前缀类镜像自行添加
         backupKeep = 5
         autoRestartOnCrash = $false
+        proxyMode = 'Auto'  # Auto/Direct/Proxy
+        steamCmdPrefix = ''  # 自定义 SteamCMD 加速前缀(https,opt-in 镜像时拼在官方 URL 前)
+        gitHubPrefix = ''    # 自定义 GitHub 加速前缀(https)
         launchMode = 'Managed'  # Managed=托管直启 Unturned.exe 接管 stdin/out(Web 指令真生效);Compat=ServerHelper.bat 独立窗口兜底
         schedule = [ordered]@{ announceEnabled = $false; announceMinutes = 30; announceText = '服务器运行中,祝游戏愉快'; restartEnabled = $false; restartTime = '05:00' }
         instances = @(
@@ -140,11 +143,13 @@ function Assert-ConfigValid {
     # pilot.json 逐项校验:类型/实例 id/端口不合法直接拒绝加载并提示修正(S1)
     param($Cfg)
     $problems = @()
-    foreach ($key in @('version', 'u3dsPath', 'currentInstance', 'downloadSource', 'launchMode')) {
+    foreach ($key in @('version', 'u3dsPath', 'currentInstance', 'downloadSource', 'launchMode', 'proxyMode', 'steamCmdPrefix', 'gitHubPrefix')) {
         if ($Cfg.$key -isnot [string]) { $problems += "$key 必须是字符串" }
     }
     if (@('Official', 'Auto', 'Manual') -notcontains $Cfg.downloadSource) { $problems += "downloadSource 只能是 Official/Auto/Manual" }
     if (@('Managed', 'Compat') -notcontains $Cfg.launchMode) { $problems += "launchMode 只能是 Managed/Compat" }
+    if (@('Auto', 'Direct', 'Proxy') -notcontains $Cfg.proxyMode) { $problems += "proxyMode 只能是 Auto/Direct/Proxy" }
+    foreach ($pk in @('steamCmdPrefix','gitHubPrefix')) { if ($Cfg.$pk -and -not (Test-MirrorUrl ([string]$Cfg.$pk))) { $problems += "$pk 必须是合法 https 前缀或留空" } }
     if ($null -eq $Cfg.schedule -or $Cfg.schedule -isnot [pscustomobject]) { $problems += 'schedule 必须是对象' }
     foreach ($key in @('allowMirrors', 'autoRestartOnCrash')) {
         if ($Cfg.$key -isnot [bool]) { $problems += "$key 必须是布尔值(true/false)" }
@@ -555,50 +560,162 @@ function Get-DownloadCandidates {
     $sorted = $scored | Sort-Object @{ Expression = { if ($_.Official) { $_.Ms - 300 } else { $_.Ms } } }
     return @($sorted | ForEach-Object { $_.Url })
 }
-function Invoke-DownloadWithRetry {
-    param($Cfg, [string]$OfficialUrl, [string]$OutFile, [string]$DisplayName)
-    $candidates = Get-DownloadCandidates $Cfg $OfficialUrl
-    $curl = Get-Command 'curl.exe' -ErrorAction SilentlyContinue
-    # 已有残片来源不明,丢弃,不跨源/跨次续传(S2);同一源重试内才断点续传
-    if (Test-Path -LiteralPath $OutFile) {
-        Remove-Item -LiteralPath $OutFile -Force
-        Write-Info '已丢弃来源不明的旧下载残片,重新下载(不跨源续传)'
+$script:DownloadCircuit = @{}
+$script:DownloadStatus = [ordered]@{ state='idle'; source=''; rateMBps=0; resumed=$false; retries=0; verified=$false; message='' }
+function Save-DownloadStatus {
+    try {
+        $d = Get-RunDir
+        [System.IO.File]::WriteAllText((Join-Path $d 'download-status.json'), ($script:DownloadStatus | ConvertTo-Json -Depth 4), (New-Object System.Text.UTF8Encoding($false)))
+    } catch { }
+}
+function Test-TcpPort {
+    param([string]$HostName, [int]$Port, [int]$TimeoutMs = 350)
+    $client = New-Object System.Net.Sockets.TcpClient
+    try {
+        $iar = $client.BeginConnect($HostName, $Port, $null, $null)
+        if (-not $iar.AsyncWaitHandle.WaitOne($TimeoutMs)) { return $false }
+        $client.EndConnect($iar); return $true
+    } catch { return $false } finally { try { $client.Close() } catch { } }
+}
+function Get-ProxyInfo {
+    param($Cfg)
+    $systemProxy = ''; $deadProxy = $false; $local = @()
+    try {
+        $key = Get-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' -ErrorAction Stop
+        if ($key.ProxyEnable -eq 1 -and $key.ProxyServer) { $systemProxy = [string]$key.ProxyServer }
+    } catch { }
+    if (-not $systemProxy) {
+        foreach ($envName in @('HTTPS_PROXY','https_proxy','HTTP_PROXY','http_proxy')) {
+            $v = [Environment]::GetEnvironmentVariable($envName)
+            if ($v) { $systemProxy = $v; break }
+        }
     }
-    $sourceIndex = 0
+    foreach ($port in @(7890, 7897, 10808, 10809)) {
+        if (Test-TcpPort '127.0.0.1' $port) { $local += $port }
+    }
+    if ($systemProxy) {
+        $hp = $systemProxy -replace '^https?://','' -replace '/.*$',''
+        if ($hp -match '^([^:;]+):(\d+)$') {
+            if (-not (Test-TcpPort $Matches[1] ([int]$Matches[2]) 500)) { $deadProxy = $true }
+        }
+    }
+    $mode = 'Auto'; if ($Cfg -and $Cfg.proxyMode) { $mode = [string]$Cfg.proxyMode }
+    return [ordered]@{ mode=$mode; systemProxy=$systemProxy; deadProxy=$deadProxy; localPorts=$local }
+}
+function Set-RequestProxy {
+    param($Cfg, $Request)
+    $info = Get-ProxyInfo $Cfg
+    if ($info.mode -eq 'Direct') { $Request.Proxy = $null; return }
+    if ($info.mode -eq 'Proxy') {
+        $addr = $null
+        if ($info.systemProxy -and -not $info.deadProxy) { $addr = $info.systemProxy }
+        elseif ($info.localPorts.Count -gt 0) { $addr = 'http://127.0.0.1:' + $info.localPorts[0] }
+        if ($addr) {
+            if ($addr -notmatch '^https?://') { $addr = 'http://' + $addr }
+            $Request.Proxy = New-Object System.Net.WebProxy($addr)
+        }
+        return
+    }
+    # Auto:死代理不用,本地活代理优先,否则系统默认
+    if ($info.deadProxy) {
+        if ($info.localPorts.Count -gt 0) { $Request.Proxy = New-Object System.Net.WebProxy(('http://127.0.0.1:' + $info.localPorts[0])) }
+        else { $Request.Proxy = $null }
+    } elseif (-not $info.systemProxy -and $info.localPorts.Count -gt 0) {
+        $Request.Proxy = New-Object System.Net.WebProxy(('http://127.0.0.1:' + $info.localPorts[0]))
+    }
+}
+function Invoke-ResilientDownload {
+    param($Cfg, [string]$OfficialUrl, [string]$OutFile, [string]$DisplayName, [string]$ExpectedSha256 = '')
+    $candidates = @(Get-DownloadCandidates $Cfg $OfficialUrl)
+    $part = $OutFile + '.part'
+    $outDir = Split-Path -Parent $OutFile
+    if ($outDir -and -not (Test-Path -LiteralPath $outDir)) { New-Item -ItemType Directory -Path $outDir -Force | Out-Null }
+    try {
+        $drive = Get-PSDrive -Name ([System.IO.Path]::GetPathRoot($script:Root).Substring(0,1)) -ErrorAction Stop
+        if ($drive.Free -lt 200MB) { Write-Warn2 '磁盘剩余空间不足 200MB,快速失败'; return $false }
+    } catch { }
     foreach ($url in $candidates) {
-        $sourceIndex++
-        if (-not (Test-MirrorUrl $url)) { Write-Warn2 "下载 URL 不合法,跳过: $url"; continue }
-        if ($sourceIndex -gt 1 -and (Test-Path -LiteralPath $OutFile)) {
-            Remove-Item -LiteralPath $OutFile -Force
-            Write-Info '换源:已丢弃上一源的残片,不跨源续传'
+        if (-not (Test-MirrorUrl $url)) { continue }
+        $hostName = ([System.Uri]$url).Host
+        if ($script:DownloadCircuit.ContainsKey($hostName) -and $script:DownloadCircuit[$hostName] -ge 2) {
+            Write-Warn2 "源 $hostName 本会话已熔断(连续失败 2 次),跳过"; continue
         }
         for ($attempt = 1; $attempt -le 3; $attempt++) {
+            $resumed = $false; $offset = 0
+            if (Test-Path -LiteralPath $part) { $offset = (Get-Item -LiteralPath $part).Length; if ($offset -gt 0) { $resumed = $true } }
+            $script:DownloadStatus = [ordered]@{ state='downloading'; source=$url; rateMBps=0; resumed=$resumed; retries=($attempt-1); verified=$false; message=$DisplayName }
+            Save-DownloadStatus
+            $resp = $null; $inStream = $null; $outStream = $null
             try {
-                Write-Host ("[下载中] {0} (源: {1},第 {2}/3 次)" -f $DisplayName, $url, $attempt) -ForegroundColor Yellow
+                Write-Host ("[下载中] {0} 源:{1} 第{2}/3次{3}" -f $DisplayName,$url,$attempt,$(if($resumed){" 断点续传 offset=$offset"}else{''})) -ForegroundColor Yellow
+                $req = [System.Net.HttpWebRequest]::Create($url)
+                $req.Method = 'GET'; $req.Timeout = 30000; $req.ReadWriteTimeout = 30000; $req.AllowAutoRedirect = $true
+                Set-RequestProxy $Cfg $req
+                if ($offset -gt 0) { $req.AddRange([long]$offset) }
+                $resp = $req.GetResponse()
+                $status = [int]$resp.StatusCode
+                if ($offset -gt 0 -and $status -eq 200) { $offset = 0; $resumed = $false; Write-Warn2 '源不支持 Range,整文件重下' }
+                $mode = if ($offset -gt 0) { [System.IO.FileMode]::Append } else { [System.IO.FileMode]::Create }
+                $outStream = New-Object System.IO.FileStream($part, $mode, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+                $inStream = $resp.GetResponseStream()
+                $buffer = New-Object byte[] 65536
                 $sw = [System.Diagnostics.Stopwatch]::StartNew()
-                if ($null -ne $curl) {
-                    # curl.exe 为 Win10/11 自带;强制 https 及 https 重定向,带总超时
-                    $curlArgs = @('-L', '--fail', '--proto', '=https', '--proto-redir', '=https',
-                        '--connect-timeout', '10', '--max-time', '600', '--retry', '2', '-C', '-', '-o', $OutFile, $url)
-                    & curl.exe @curlArgs
-                    if ($LASTEXITCODE -ne 0) { throw "curl 退出码 $LASTEXITCODE" }
-                } else {
-                    Write-Warn2 '未找到 curl.exe,改用整文件下载(不支持断点续传,失败会自动重试)'
-                    Invoke-WebRequest -Uri $url -OutFile $OutFile -UseBasicParsing -TimeoutSec 300
+                $windowStart = Get-Date; $windowBytes = 0; $total = $offset
+                while ($true) {
+                    $read = $inStream.Read($buffer, 0, $buffer.Length)
+                    if ($read -le 0) { break }
+                    $outStream.Write($buffer, 0, $read); $total += $read; $windowBytes += $read
+                    $elapsedWin = ((Get-Date) - $windowStart).TotalSeconds
+                    if ($elapsedWin -ge 2) {
+                        $rate = $windowBytes / $elapsedWin
+                        $script:DownloadStatus.rateMBps = [math]::Round($rate / 1MB, 2); Save-DownloadStatus
+                        if ($elapsedWin -ge 15 -and $rate -lt 5120) { throw 'WATCHDOG: 连续15秒速率低于5KB/s,校园网假死,切源续传' }
+                        if ($elapsedWin -ge 15) { $windowStart = Get-Date; $windowBytes = 0 }
+                    }
                 }
-                $sw.Stop()
+                $outStream.Flush(); $outStream.Close(); $outStream = $null
+                $inStream.Close(); $inStream = $null; $resp.Close(); $resp = $null
+                if ($ExpectedSha256) {
+                    $hash = (Get-FileHash -LiteralPath $part -Algorithm SHA256).Hash
+                    if ($hash -ne $ExpectedSha256.ToUpperInvariant()) {
+                        Remove-Item -LiteralPath $part -Force -ErrorAction SilentlyContinue
+                        throw 'VERIFY: SHA256 校验失败,已删除 .part 并切源'
+                    }
+                }
+                Move-Item -LiteralPath $part -Destination $OutFile -Force
+                $script:DownloadCircuit[$hostName] = 0
                 $sizeMb = (Get-Item -LiteralPath $OutFile).Length / 1MB
-                $speed = if ($sw.Elapsed.TotalSeconds -gt 0) { $sizeMb / $sw.Elapsed.TotalSeconds } else { 0 }
-                Write-Ok ("{0} 下载完成: {1:N1} MB,用时 {2:N0} 秒,平均约 {3:N1} MB/s" -f $DisplayName, $sizeMb, $sw.Elapsed.TotalSeconds, $speed)
+                $script:DownloadStatus = [ordered]@{ state='done'; source=$url; rateMBps=$(if($sw.Elapsed.TotalSeconds -gt 0){[math]::Round($sizeMb/$sw.Elapsed.TotalSeconds,2)}else{0}); resumed=$resumed; retries=($attempt-1); verified=$true; message="$DisplayName 校验通过" }
+                Save-DownloadStatus
+                Write-Ok ("{0} 下载完成 {1:N1} MB" -f $DisplayName,$sizeMb)
                 return $true
             } catch {
-                Write-Warn2 "本次下载失败: $($_.Exception.Message)"
-                if ($attempt -lt 3) { Start-Sleep -Seconds (2 * $attempt) }
+                $msg = $_.Exception.Message; $code = 0
+                try { if ($_.Exception.Response) { $code = [int]$_.Exception.Response.StatusCode } } catch { }
+                Write-Warn2 "下载失败(HTTP $code): $msg"
+                $script:DownloadStatus.state = 'retry'; $script:DownloadStatus.message = $msg; Save-DownloadStatus
+                if ($code -eq 404 -or $code -eq 403 -or $msg -match '^VERIFY') { break }
+                if ($msg -match '^WATCHDOG') { break }
+                if ($attempt -lt 3) {
+                    $delay = [math]::Pow(2, $attempt) + (Get-Random -Minimum 0 -Maximum 1500) / 1000.0
+                    Start-Sleep -Milliseconds ([int]($delay * 1000))
+                }
+            } finally {
+                if ($outStream) { try { $outStream.Close() } catch { } }
+                if ($inStream) { try { $inStream.Close() } catch { } }
+                if ($resp) { try { $resp.Close() } catch { } }
             }
         }
-        Write-Warn2 '该源多次失败,自动切换下一个源(残片将被丢弃)...'
+        if (-not $script:DownloadCircuit.ContainsKey($hostName)) { $script:DownloadCircuit[$hostName] = 0 }
+        $script:DownloadCircuit[$hostName] = [int]$script:DownloadCircuit[$hostName] + 1
+        Write-Warn2 "源 $hostName 失败计数 $($script:DownloadCircuit[$hostName]),切换下一源(.part 保留续传,校验失败除外)"
     }
+    $script:DownloadStatus.state = 'failed'; Save-DownloadStatus
     return $false
+}
+function Invoke-DownloadWithRetry {
+    param($Cfg, [string]$OfficialUrl, [string]$OutFile, [string]$DisplayName, [string]$ExpectedSha256 = '')
+    return (Invoke-ResilientDownload $Cfg $OfficialUrl $OutFile $DisplayName $ExpectedSha256)
 }
 function Install-SteamCmd {
     param($Cfg)
@@ -653,6 +770,48 @@ function Install-SteamCmd {
     }
     return $false
 }
+
+function Test-SteamTransientError {
+    param([string]$Text)
+    return ($Text -match '0x202|0x402|0x602|Timed out|No Connection|Connection.*timed out|Download.*failed')
+}
+function Clear-SteamDownloadingCache {
+    param($Cfg)
+    foreach ($base in @((Get-U3dsPath $Cfg), (Get-SteamCmdDir))) {
+        $dl = Join-Path (Join-Path $base 'steamapps') 'downloading'
+        if ((Test-Path -LiteralPath $dl) -and (Test-PathInsideRoot $dl $base)) {
+            try { Remove-Item -LiteralPath $dl -Recurse -Force; Write-Warn2 "已清理损坏的下载临时缓存: $dl" } catch { }
+        }
+    }
+}
+function Invoke-WorkshopDownloadRetry {
+    param($Cfg, [string[]]$Ids)
+    if (-not (Install-SteamCmd $Cfg)) { return $false }
+    $steamcmd = Join-Path (Get-SteamCmdDir) 'steamcmd.exe'
+    if (-not (Test-SteamCmdSignature $steamcmd)) { Show-PilotError 'USP004' '签名校验未通过'; return $false }
+    $pending = @($Ids | Where-Object { $_ -match '^\d+$' } | Select-Object -Unique)
+    for ($round = 1; $round -le 4 -and $pending.Count -gt 0; $round++) {
+        $failed = @()
+        foreach ($id in $pending) {
+            $outFile = Join-Path (Get-RunDir) ("steamcmd-ws-$id.log")
+            $args = @('+login','anonymous','+workshop_download_item','304930',$id,'+quit')
+            $proc = Start-Process -FilePath $steamcmd -ArgumentList $args -NoNewWindow -PassThru -RedirectStandardOutput $outFile -RedirectStandardError ($outFile + '.err')
+            if (-not $proc.WaitForExit(1800000)) { try { $proc.Kill() } catch { }; $proc.WaitForExit() }
+            $text = ''
+            if (Test-Path -LiteralPath $outFile) { $text = Get-Content -LiteralPath $outFile -Raw -Encoding UTF8 }
+            if ($text -match 'Success\. Downloaded item' -or ($proc.ExitCode -eq 0 -and -not (Test-SteamTransientError $text))) {
+                Write-Ok "Workshop 模组 $id 下载成功"
+            } else { Write-Warn2 "Workshop 模组 $id 本轮失败,仅重试该 ID"; $failed += $id }
+        }
+        $pending = $failed
+        if ($pending.Count -gt 0 -and $round -lt 4) {
+            Clear-SteamDownloadingCache $Cfg
+            Start-Sleep -Seconds ([int]([math]::Pow(2,$round) + (Get-Random -Minimum 0 -Maximum 1500)/1000.0))
+        }
+    }
+    if ($pending.Count -gt 0) { Show-PilotError 'USP005' ("Workshop 仍失败的模组: " + ($pending -join ',')); return $false }
+    return $true
+}
 function Invoke-SteamCmdUpdate {
     param($Cfg, [switch]$Validate)
     if ($null -ne (Get-AnyServerProcess $Cfg)) { Write-Warn2 '有服务器正在运行,请先安全停服再更新/修复'; return $false }
@@ -664,12 +823,13 @@ function Invoke-SteamCmdUpdate {
     Write-Host '[下载中] 正在通过 Steam 官方 CDN 下载/更新 Unturned 服务器文件(AppID 1110390,匿名下载)...' -ForegroundColor Yellow
     Write-Host '首次下载体积较大,可能需要几分钟到几十分钟;SteamCMD 窗口长时间无新输出也可能在下载,请耐心等待,不要关窗口。单次上限 60 分钟,超时自动终止重试。' -ForegroundColor Gray
     Write-Info "安装目录: $u3ds"
-    for ($attempt = 1; $attempt -le 3; $attempt++) {
+    for ($attempt = 1; $attempt -le 4; $attempt++) {
         $steamArgs = @('+force_install_dir', ('"' + $u3ds + '"'), '+login', 'anonymous', '+app_update', $script:AppId)
         if ($Validate) { $steamArgs += 'validate' }
         $steamArgs += '+quit'
-        Write-Info ("SteamCMD 第 {0}/3 次尝试..." -f $attempt)
-        $proc = Start-Process -FilePath $steamcmd -ArgumentList $steamArgs -NoNewWindow -PassThru
+        Write-Info ("SteamCMD 第 {0}/4 次尝试..." -f $attempt)
+        $steamLog = Join-Path (Get-RunDir) 'steamcmd-update.log'
+        $proc = Start-Process -FilePath $steamcmd -ArgumentList $steamArgs -NoNewWindow -PassThru -RedirectStandardOutput $steamLog -RedirectStandardError ($steamLog + '.err')
         $finished = $proc.WaitForExit(3600000)
         if (-not $finished) {
             Write-Warn2 'SteamCMD 超过 60 分钟未结束,终止本次尝试'
@@ -692,7 +852,10 @@ function Invoke-SteamCmdUpdate {
             return $true
         }
         Write-Warn2 "SteamCMD 退出码 $($proc.ExitCode),ServerHelper.bat 存在: $(Test-Path -LiteralPath $helper),Unturned.exe 大小: $exeSize 字节(须 >100KB),UnityPlayer.dll 大小: $dllSize 字节(须 >10MB),Unturned_Data 存在: $(Test-Path -LiteralPath $dataDir -PathType Container)"
-        if ($attempt -lt 3) { Write-Info '稍等后自动重试(已下载部分会被 SteamCMD 复用,相当于续传)...'; Start-Sleep -Seconds 5 }
+        $steamText = ''
+        if (Test-Path -LiteralPath $steamLog) { try { $steamText = Get-Content -LiteralPath $steamLog -Raw -Encoding UTF8 } catch { } }
+        if (Test-SteamTransientError $steamText) { Write-Warn2 '检测到 Steam 瞬时错误(0x202/0x402/0x602/Timed out/No Connection),清理 downloading 缓存后退避重试'; Clear-SteamDownloadingCache $Cfg }
+        if ($attempt -lt 4) { $delay = [math]::Pow(2,$attempt) + (Get-Random -Minimum 0 -Maximum 1500)/1000.0; Write-Info "稍等 $delay 秒后自动重试..."; Start-Sleep -Milliseconds ([int]($delay*1000)) }
     }
     Show-PilotError 'USP005' 'SteamCMD 多次尝试仍未完成或 Unturned.exe 校验未通过'
     Write-Host '排查: 1) 磁盘空间 2) 换网络/代理开关 3) 路径含中文时移到英文路径 4) 菜单选"修复验证"再试。' -ForegroundColor Yellow
@@ -742,6 +905,7 @@ function Write-Commands {
         $val = $null
         if ($Values.ContainsKey($key)) { $val = $Values[$key] }
         elseif ($existing.Map.ContainsKey($key)) { $val = $existing.Map[$key] }
+        if ($val -eq '__REMOVE__') { continue }
         if ($null -eq $val -or $val -eq '') { continue }
         if ($val -eq '__FLAG__') { $lines += $key }
         else { $lines += ("$key $val") }
@@ -867,7 +1031,7 @@ function Invoke-ConfigWizard {
 }
 
 # ---------------- 启动 / 停止 / 重启 ----------------
-# ---------------- 托管启动模式 (v2.1.0) ----------------
+# ---------------- 托管启动模式 (v2.2.0) ----------------
 # 独立宿主进程(ManagedHost)用 ProcessStartInfo 直启 Unturned.exe 并重定向
 # StandardInput/Output/Error,异步读输出写环形缓冲日志;Web/CLI 经命令队列文件
 # 把指令交给宿主写入 stdin,宿主回 ack。Compat 模式仍走 ServerHelper.bat。
@@ -2015,7 +2179,7 @@ function Invoke-MainMenu {
 }
 
 
-# ---------------- 本地 Web 指挥台 (v2.1.0) ----------------
+# ---------------- 本地 Web 指挥台 (v2.2.0) ----------------
 # HttpListener 仅监听 127.0.0.1 随机端口 + 高熵 Token;写 API 强制 Token+POST。
 # 托管模式下指令经队列由宿主写入服务器 stdin 真生效;Compat 模式宿主不在时明确报错,绝不假装已发送。
 $script:WebCpuLast = $null
@@ -2253,6 +2417,89 @@ function Invoke-WebRestore {
         if ((Test-Path -LiteralPath $tempDir) -and (Test-PathInsideRoot $tempDir (Get-BackupDir))) { Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue }
     }
 }
+function Get-VpnAdapters {
+    $result = @()
+    try {
+        foreach ($a in @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction Stop | Where-Object { $_.IPAddress -notmatch '^127\.' -and $_.IPAddress -notmatch '^169\.254\.' })) {
+            $kind = $null
+            if ($a.InterfaceAlias -match '(?i)tailscale') { $kind = 'Tailscale' }
+            elseif ($a.InterfaceAlias -match '(?i)zerotier') { $kind = 'ZeroTier' }
+            elseif ($a.InterfaceAlias -match '(?i)radmin') { $kind = 'Radmin' }
+            elseif ($a.IPAddress -match '^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.') { $kind = 'Tailscale' }
+            elseif ($a.IPAddress -match '^26\.') { $kind = 'Radmin' }
+            if ($kind) { $result += [ordered]@{ kind=$kind; name=[string]$a.InterfaceAlias; ip=[string]$a.IPAddress } }
+        }
+    } catch { }
+    return $result
+}
+function Get-NetworkState {
+    param($Cfg)
+    $sources = @()
+    $urls = @($script:SteamCmdOfficialUrl)
+    if ($Cfg.steamCmdPrefix) { $urls += ($Cfg.steamCmdPrefix.TrimEnd('/') + '/' + $script:SteamCmdOfficialUrl) }
+    foreach ($m in @($Cfg.mirrors)) { $urls += ([string]$m).TrimEnd('/') + '/' + $script:SteamCmdOfficialUrl }
+    foreach ($u in @($urls | Select-Object -Unique)) {
+        $hostName = ([System.Uri]$u).Host
+        $fails = 0; if ($script:DownloadCircuit.ContainsKey($hostName)) { $fails = [int]$script:DownloadCircuit[$hostName] }
+        $ms = Measure-UrlSpeed $u
+        $level = if ($fails -ge 2) { 'circuit' } elseif ($ms -eq [int]::MaxValue) { 'red' } elseif ($ms -lt 800) { 'green' } else { 'yellow' }
+        $sources += [ordered]@{ url=$u; host=$hostName; ms=$(if($ms -eq [int]::MaxValue){$null}else{$ms}); level=$level; failures=$fails }
+    }
+    $dl = $script:DownloadStatus
+    $dlFile = Join-Path (Get-RunDir) 'download-status.json'
+    if (Test-Path -LiteralPath $dlFile) { try { $dl = Get-Content -LiteralPath $dlFile -Raw -Encoding UTF8 | ConvertFrom-Json } catch { } }
+    return [ordered]@{ ok=$true; proxy=(Get-ProxyInfo $Cfg); sources=$sources; download=$dl; vpn=@(Get-VpnAdapters)
+        proxyMode=[string]$Cfg.proxyMode; steamCmdPrefix=[string]$Cfg.steamCmdPrefix; gitHubPrefix=[string]$Cfg.gitHubPrefix }
+}
+function Resolve-InstanceFile {
+    param($Cfg, [string]$Id, [string]$Rel)
+    if ([string]::IsNullOrWhiteSpace($Rel)) { throw '路径为空' }
+    if ($Rel -match '^[a-zA-Z]:' -or $Rel.StartsWith('\\')) { throw '只允许实例目录内相对路径' }
+    $base = Get-InstanceDir $Cfg $Id
+    $full = [System.IO.Path]::GetFullPath((Join-Path $base $Rel))
+    if (-not (Test-PathInsideRoot $full $base -AllowEqual)) { throw '路径穿越已拒绝:只能访问当前实例目录内' }
+    return $full
+}
+function Get-FileList {
+    param($Cfg, [string]$Id, [string]$Rel)
+    $base = Get-InstanceDir $Cfg $Id
+    $dir = $base
+    if ($Rel) { $dir = Resolve-InstanceFile $Cfg $Id $Rel }
+    if (-not (Test-Path -LiteralPath $dir -PathType Container)) { throw '目录不存在' }
+    $items = @()
+    foreach ($f in @(Get-ChildItem -LiteralPath $dir -Force | Sort-Object @{Expression={-not $_.PSIsContainer}}, Name)) {
+        $relPath = $f.FullName.Substring($base.Length).TrimStart('\')
+        $items += [ordered]@{ name=$f.Name; rel=$relPath; dir=[bool]$f.PSIsContainer; size=$(if($f.PSIsContainer){0}else{$f.Length}); editable=(-not $f.PSIsContainer -and $f.Extension -match '^\.(dat|json|txt|xml)$') }
+    }
+    return [ordered]@{ ok=$true; rel=$(if($Rel){$Rel}else{''}); items=$items }
+}
+function Get-RocketState {
+    param($Cfg, [string]$Id)
+    $u3ds = Get-U3dsPath $Cfg
+    $extras = Join-Path (Join-Path $u3ds 'Extras') 'Rocket.Unturned'
+    $module = Join-Path (Join-Path $u3ds 'Modules') 'Rocket.Unturned'
+    $pluginDir = Join-Path (Join-Path (Get-InstanceDir $Cfg $Id) 'Rocket') 'Plugins'
+    $plugins = @(); $configs = @()
+    if (Test-Path -LiteralPath $pluginDir) {
+        foreach ($f in @(Get-ChildItem -LiteralPath $pluginDir -File | Where-Object { $_.Name -match '\.dll(\.disabled)?$' })) {
+            $plugins += [ordered]@{ name=$f.Name; enabled=(-not ($f.Name -match '\.disabled$')) }
+        }
+        foreach ($f in @(Get-ChildItem -LiteralPath $pluginDir -File | Where-Object { $_.Extension -match '^\.(xml|json|txt|dat)$' })) {
+            $configs += [ordered]@{ name=$f.Name; rel=('Rocket\Plugins\' + $f.Name) }
+        }
+    }
+    return [ordered]@{ ok=$true; extrasExists=(Test-Path -LiteralPath $extras); enabled=(Test-Path -LiteralPath $module); plugins=$plugins; configs=$configs }
+}
+function Get-GameplayPresets {
+    return @(
+        [ordered]@{ id='vanilla'; name='原版平衡'; summary='Normal / PvP / 掉落默认 / 僵尸默认'; mode='Normal'; pve=$false; loot=$null; zombie=$null },
+        [ordered]@{ id='casual2x'; name='2倍休闲爽刷'; summary='Easy / PvE / 掉落拉满(现有键) / 僵尸减半'; mode='Easy'; pve=$true; loot=1.0; zombie=0.5 },
+        [ordered]@{ id='hardcore'; name='硬核丧尸潮'; summary='Hard / PvP / 掉落降低 / 僵尸拉满'; mode='Hard'; pve=$false; loot=0.3; zombie=2.0 },
+        [ordered]@{ id='creative'; name='建筑创造'; summary='Easy / PvE / Cheats 开 / 掉落拉满'; mode='Easy'; pve=$true; cheats=$true; loot=1.0; zombie=0.2 }
+    )
+
+}
+
 function Invoke-WebApi {
     param($Context, [string]$Path)
     $cfg = Load-Config
@@ -2273,7 +2520,9 @@ function Invoke-WebApi {
         $lines = @("Unturned 服务器: $($cmds['Name'])")
         if ($inst.internet) { $lines += '加入: 游戏服务器浏览器搜索上面名字' } else { $lines += "加入: 游戏 Connect 输入 Server Code: $code" }
         if ($cmds['Password']) { $lines += '有密码: 请向服主索取' }
-        Send-WebJson $Context 200 ([ordered]@{ ok = $true; text = ($lines -join "`r`n") }); return
+        $vpn = @(Get-VpnAdapters)
+        foreach ($v in $vpn) { $lines += ("虚拟局域网直连({0}): {1}:{2}" -f $v.kind, $v.ip, $inst.port) }
+        Send-WebJson $Context 200 ([ordered]@{ ok = $true; text = ($lines -join "`r`n"); vpn = @(Get-VpnAdapters); port = [int]$inst.port; serverCode = $code }); return
     }
     if ($method -eq 'GET' -and $Path -eq '/api/config') {
         Ensure-InstanceConfig $cfg $inst
@@ -2382,6 +2631,22 @@ function Invoke-WebApi {
         }
         Send-WebJson $Context 200 ([ordered]@{ ok = $true; items = $items }); return
     }
+
+    if ($method -eq 'GET' -and $Path -eq '/api/network') { Send-WebJson $Context 200 (Get-NetworkState $cfg); return }
+    if ($method -eq 'GET' -and $Path -eq '/api/files') {
+        $rel = [string]$Context.Request.QueryString['rel']
+        Send-WebJson $Context 200 (Get-FileList $cfg $inst.id $rel); return
+    }
+    if ($method -eq 'GET' -and $Path -eq '/api/file') {
+        $rel = [string]$Context.Request.QueryString['rel']
+        $full = Resolve-InstanceFile $cfg $inst.id $rel
+        if ($full -notmatch '\.(dat|json|txt|xml)$') { throw '只允许编辑 .dat/.json/.txt/.xml' }
+        if (-not (Test-Path -LiteralPath $full -PathType Leaf)) { throw '文件不存在' }
+        if ((Get-Item -LiteralPath $full).Length -gt 1MB) { throw '文件超过 1MB,拒绝在线编辑' }
+        Send-WebJson $Context 200 ([ordered]@{ ok=$true; rel=$rel; content=(Get-Content -LiteralPath $full -Raw -Encoding UTF8) }); return
+    }
+    if ($method -eq 'GET' -and $Path -eq '/api/rocket') { Send-WebJson $Context 200 (Get-RocketState $cfg $inst.id); return }
+    if ($method -eq 'GET' -and $Path -eq '/api/presets') { Send-WebJson $Context 200 ([ordered]@{ ok=$true; items=@(Get-GameplayPresets) }); return }
     if ($method -ne 'POST') { Send-WebJson $Context 405 ([ordered]@{ ok = $false; error = '写操作必须用 POST' }); return }
     $body = Read-WebBody $Context
     if ($Path -eq '/api/action') {
@@ -2588,6 +2853,72 @@ function Invoke-WebApi {
         }
         throw "未知 instances op: $op"
     }
+
+    if ($Path -eq '/api/network') {
+        $mode = [string]$body.proxyMode
+        if (@('Auto','Direct','Proxy') -notcontains $mode) { throw 'proxyMode 只能 Auto/Direct/Proxy' }
+        foreach ($pair in @(@('steamCmdPrefix',[string]$body.steamCmdPrefix),@('gitHubPrefix',[string]$body.gitHubPrefix))) {
+            if ($pair[1] -and -not (Test-MirrorUrl $pair[1])) { throw "$($pair[0]) 必须是合法 https 前缀或留空" }
+        }
+        $cfg.proxyMode = $mode; $cfg.steamCmdPrefix = [string]$body.steamCmdPrefix; $cfg.gitHubPrefix = [string]$body.gitHubPrefix
+        if ($cfg.steamCmdPrefix -or $cfg.gitHubPrefix) { $cfg.allowMirrors = $true; if ($cfg.downloadSource -eq 'Official') { $cfg.downloadSource = 'Auto' } }
+        Save-Config $cfg
+        Send-WebJson $Context 200 ([ordered]@{ ok=$true; message='网络设置已保存到 pilot.json' }); return
+    }
+    if ($Path -eq '/api/file') {
+        $rel = [string]$body.rel; $content = [string]$body.content
+        if ($content.Length -gt 1MB) { throw '内容超过 1MB' }
+        $full = Resolve-InstanceFile $cfg $inst.id $rel
+        if ($full -notmatch '\.(dat|json|txt|xml)$') { throw '只允许编辑 .dat/.json/.txt/.xml' }
+        if ($full -match '\.json$') { [void]($content | ConvertFrom-Json) }
+        if ($full -match '\.xml$') { [void][xml]$content }
+        $dir = Split-Path -Parent $full
+        if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+        if (Test-Path -LiteralPath $full) { Copy-Item -LiteralPath $full -Destination ($full + '.bak-' + (Get-Date -Format 'yyyyMMddHHmmss')) -Force }
+        [System.IO.File]::WriteAllText($full, $content, (New-Object System.Text.UTF8Encoding($false)))
+        Send-WebJson $Context 200 ([ordered]@{ ok=$true; message="已保存 $rel(旧版已备份)" }); return
+    }
+    if ($Path -eq '/api/rocket') {
+        $op = [string]$body.op; $u3ds = Get-U3dsPath $cfg
+        if ($null -ne (Get-AnyServerProcess $cfg)) { throw '服务器运行中,请先停服再操作 Rocket/插件' }
+        if ($op -eq 'enable') {
+            $src = Join-Path (Join-Path $u3ds 'Extras') 'Rocket.Unturned'
+            if (-not (Test-Path -LiteralPath $src)) { throw '未找到 U3DS/Extras/Rocket.Unturned,请先更新服务器文件' }
+            $modulesDir = Join-Path $u3ds 'Modules'
+            if (-not (Test-Path -LiteralPath $modulesDir)) { New-Item -ItemType Directory -Path $modulesDir -Force | Out-Null }
+            Copy-Item -LiteralPath $src -Destination $modulesDir -Recurse -Force
+            Send-WebJson $Context 200 ([ordered]@{ ok=$true; message='RocketMod 已启用,重启生效' }); return
+        }
+        if ($op -eq 'togglePlugin') {
+            $name = [string]$body.name
+            if ($name -match '[\\/]' -or $name -notmatch '\.dll(\.disabled)?$') { throw '插件文件名不合法' }
+            $pluginDir = Join-Path (Join-Path (Get-InstanceDir $cfg $inst.id) 'Rocket') 'Plugins'
+            $full = Join-Path $pluginDir $name
+            if (-not (Test-PathInsideRoot $full $pluginDir)) { throw '路径穿越已拒绝' }
+            if (-not (Test-Path -LiteralPath $full)) { throw '插件不存在' }
+            $newName = if ($name -match '\.disabled$') { $name -replace '\.disabled$','' } else { $name + '.disabled' }
+            Rename-Item -LiteralPath $full -NewName $newName
+            Send-WebJson $Context 200 ([ordered]@{ ok=$true; message="插件已切换为 $newName,重启生效" }); return
+        }
+        throw '未知 Rocket 操作'
+    }
+    if ($Path -eq '/api/presets') {
+        $preset = @(Get-GameplayPresets | Where-Object { $_.id -eq [string]$body.id }) | Select-Object -First 1
+        if (-not $preset) { throw '预设不存在' }
+        $values = @{}
+        if ($preset.mode) { $values['Mode'] = $preset.mode }
+        if ($preset.pve) { $values['PvE'] = '__FLAG__' } else { $values['PvE'] = '__REMOVE__' }
+        if ($preset.cheats) { $values['Cheats'] = '__FLAG__' } else { $values['Cheats'] = '__REMOVE__' }
+        Write-Commands $cfg $inst.id $values
+        $note = ''
+        try { Save-GameplayValues $cfg $inst.id $preset.loot $preset.zombie } catch { $note = ' 高级掉落/僵尸键未写入:' + $_.Exception.Message }
+        Send-WebJson $Context 200 ([ordered]@{ ok=$true; message=("已应用预设「{0}」:{1}。{2}" -f $preset.name,$preset.summary,$note) }); return
+    }
+    if ($Path -eq '/api/workshop-retry') {
+        $log = Start-WebBackgroundAction 'WorkshopRetry' $inst.id
+        Send-WebJson $Context 200 ([ordered]@{ ok=$true; message="Workshop 失败模组重试已在后台启动,日志: $log" }); return
+    }
+
     Send-WebJson $Context 404 ([ordered]@{ ok = $false; error = '未知 API 路径' })
 }
 function Invoke-WebUI {
@@ -2674,6 +3005,7 @@ try {
             'CopyJoinInfo' { $actionResult = Copy-JoinInfo $cfg }
             'WebUI' { $actionResult = Invoke-WebUI $cfg }
             'ManagedHost' { $actionResult = Invoke-ManagedHost $cfg }
+            'WorkshopRetry' { $cur = Get-CurrentInstance $cfg; $actionResult = Invoke-WorkshopDownloadRetry $cfg @(Read-WorkshopIds $cfg $cur.id) }
             'Announce' {
                 $cur = Get-CurrentInstance $cfg
                 if ($cfg.schedule.announceEnabled) { [void](Send-ManagedCommand $cur.id ('say ' + $cfg.schedule.announceText)); $actionResult = $true }

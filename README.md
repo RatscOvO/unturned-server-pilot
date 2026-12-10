@@ -4,8 +4,6 @@
 
 面向中文 Windows 玩家的 Unturned 专用服务器（U3DS）开服工具：零依赖（Windows 10/11 自带 PowerShell 5.1），不用装 Python/Node，不用背 SteamCMD 命令，不用手动改一堆配置文件。所有失败都有中文提示：哪一步失败、可能原因、怎么解决、日志在哪。
 
-> 截图占位：发布前请在此处放 2–3 张截图（一键开服窗口、管理面板菜单、图形界面）。建议路径 `docs/images/oneclick.png`、`docs/images/panel.png`、`docs/images/gui.png`，并在本段替换为图片链接。
-
 ## 三步上手
 
 1. 下载 Release ZIP，解压到任意目录（建议纯英文路径如 `D:\UnturnedServerPilot`；中文/空格路径也能用，工具只警告不拒绝）。
@@ -13,7 +11,7 @@
 3. 把服务器控制台显示的 **Server Code** 发给朋友，朋友在游戏里用 Connect 输入即可加入（LAN + Server Code，零端口转发）。
 
 改服务器名/地图/密码/模组：双击 **`管理面板.bat`**。
-想要图形界面：双击 `build.bat` 编译出 `UnturnedServerPilot.exe`（用系统自带 csc.exe，零依赖），之后双击 exe。
+想要图形界面：Release ZIP 里带预编译的 `UnturnedServerPilot.exe`，双击即可（需与 `pilot.ps1` 同目录）；从源码仓库下载的可用 `build.bat` 用系统自带 csc.exe 编译。
 
 ## 功能一览
 
@@ -22,7 +20,7 @@
 | 一键部署 | 环境预检（磁盘/内存/端口/路径/网络）、SteamCMD 下载（重试+断点续传+校验）、服务器下载/更新/修复验证、默认配置生成 |
 | 国内下载 | Steam 官方 CDN 本身有国内节点，**默认只用官方源**；镜像默认关闭、须在面板显式开启（opt-in）才参与测速择优，且解压后必须验 `steamcmd.exe` 的 Valve Authenticode 签名，签名无效拒绝运行；失败自动重试，换源不跨源续传；校园网/代理有手动下载兜底（手动 zip 同样验签名） |
 | 多实例 | 创建/切换/克隆/删除（双重确认），端口自动分配（27015/27017…每实例两个连续 UDP） |
-| 配置向导 | 服务器名、地图（PEI/Washington/Yukon/Russia/Germany+自定义）、人数、密码、PvE/PvP、视角、Cheats、Owner、端口、Internet/GSLT；写前备份、只改托管字段、原子写入 |
+| 配置向导 | 服务器名、地图（PEI/Washington/Yukon/Russia/Germany+自定义）、人数、密码、PvE/PvP、视角、Cheats、Owner、端口、难度 Mode、Internet/GSLT；写前备份、只改托管字段、原子写入 |
 | 启停 | 启动（就绪轮询 `Loading level: 100%`）、按实例 PID 文件识别进程、安全停止（save+shutdown 明确引导、只停当前实例、超时强杀需确认）、重启、崩溃自动拉起（指数退避、10 分钟内最多 5 次、单例锁、手动停服不拉起）、定时备份（计划任务） |
 | 模组插件 | Workshop 粘贴链接/ID 添加删除；Rocket（随服 LDM 版）一键启用/停用；插件 DLL 列表/启用禁用；OpenMod 手动指引 |
 | 备份迁移 | 带时间戳备份、保留份数（下限 1）、回档先解临时目录校验条目穿越再整体替换、回档/更新前自动备份失败则中止、导入已有 U3DS、导出实例迁移（生成前警告含密码/GSLT） |
@@ -35,17 +33,16 @@
 
 - **不分发游戏本体**：本仓库/ZIP 不含任何游戏文件。服务器文件由 SteamCMD 以匿名方式从 Steam 官方 CDN 下载（U3DS AppID `1110390`；游戏本体 `304930` 勿混）。镜像默认关闭，显式开启后也仅用于 SteamCMD 等合法公开文件且必须验 Valve 签名；绝不通过镜像分发游戏本体。
 - **GSLT**：只有上 Internet 公开列表才需要；朋友联机用 LAN + Server Code 不需要。GSLT 是敏感信息，不要发给任何人；工具不会把它写进日志，诊断报告会自动脱敏。
-- **难度**：`Commands.dat` 中 Mode/Difficulty 写法未经实机确认，为避免写错导致开服失败，工具**不**把难度写入 Commands.dat，只记录偏好并提示在首次启动生成的实例根目录 `Config.txt` 中修改。
+- **难度与 GSLT**：难度按官方写法写入 `Commands.dat` 的 `Mode Easy|Normal|Hard`；GSLT 写入 `Commands.dat` 的 `GSLT <令牌>` 命令（旧版误写的 `Login_Token` 行会在下次保存配置时自动迁移修正）。
 - **Rocket**：原版 Rocket 已停更，本工具使用随服务器分发的 `Extras/Rocket.Unturned`（LDM 方式复制到 `Modules/`），插件放 `Servers/<实例>/Rocket/Plugins/`。工具不会自动下载任意 DLL。
 - **配置与退出码**：`pilot.json` 加载时逐项校验实例 id/端口/类型，不合法拒绝加载；脚本失败以退出码 1 结束，bat/GUI/计划任务可感知；`-NonInteractive` 模式确认走默认或报错，绝不卡死等待输入。
-- **未实机验证（诚实标注）**：v1.0.1 在 Linux 环境构建并通过静态验证（文件完整、BOM/CRLF、括号平衡、配置生成逻辑模拟、ZIP 完整性），**尚未在真实 Windows 机器上完整跑通**下载→开服→朋友加入全流程。图形界面源码亦未在 Windows 上编译验证（代码保守、仅用 C# 5 语法与系统 csc）。欢迎按 `docs/使用说明.md` 实测并带脱敏诊断报告提 Issue。
+- **未实机验证（诚实标注）**：v1.0.2 修复了外部审查发现的日志路径、下载校验、配置开关保留、GSLT 写法等问题，并通过静态验证与 GitHub Actions 的 Windows PowerShell 5.1 解析/csc 编译检查；但**尚未在真实 Windows 机器上完整跑通**下载→开服→朋友加入全流程。欢迎按 `docs/使用说明.md` 实测并带脱敏诊断报告提 Issue。
 
 ## 文档
 
 - [使用说明](docs/使用说明.md)
 - [错误码对照表](docs/错误码对照表.md)
 - [OpenMod 与插件说明](docs/OpenMod与插件说明.md)
-- [GitHub 发布建议清单](docs/GitHub建议清单.md)
 
 ## 免责声明
 

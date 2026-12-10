@@ -1,0 +1,18 @@
+{
+  "version": "1.0.2",
+  "u3dsPath": "",
+  "currentInstance": "MyServer",
+  "downloadSource": "Official",
+  "allowMirrors": false,
+  "mirrors": [],
+  "backupKeep": 5,
+  "autoRestartOnCrash": false,
+  "instances": [
+    {
+      "id": "MyServer",
+      "port": 27015,
+      "internet": false,
+      "difficultyNote": "Normal"
+    }
+  ]
+}

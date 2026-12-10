@@ -1,5 +1,5 @@
 ﻿<#
-UnturnedServerPilot v1.0.1 - Unturned 专用服务器一键开服工具
+UnturnedServerPilot v1.0.2 - Unturned 专用服务器一键开服工具
 PowerShell 5.1 (Windows 10/11 自带), 零依赖.
 用法: 双击 一键开服.bat / 管理面板.bat; 或 powershell -File pilot.ps1 -Action Menu
 说明: 本工具不分发游戏本体; 服务器文件由 SteamCMD 从 Steam 官方 CDN 下载 (AppID 1110390).
@@ -11,7 +11,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $script:NonInteractive = [bool]$NonInteractive
-$script:Version = '1.0.1'
+$script:Version = '1.0.2'
 # 强制 TLS 1.2(旧系统默认可能协商低版本被 CDN 拒绝)
 try { [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12 } catch { }
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
@@ -108,7 +108,7 @@ function Pause-Return {
 # ---------------- 配置 pilot.json ----------------
 function Get-DefaultConfig {
     return [ordered]@{
-        version = '1.0.1'
+        version = '1.0.2'
         u3dsPath = ''            # 空 = 工具目录下 U3DS; 导入已有服务器时填其路径
         currentInstance = 'MyServer'
         downloadSource = 'Official'  # 默认只用官方源;Auto/Manual 仅在 allowMirrors=true(显式 opt-in)时生效
@@ -668,13 +668,20 @@ function Invoke-SteamCmdUpdate {
         }
         $helper = Join-Path $u3ds 'ServerHelper.bat'
         $gameExe = Join-Path $u3ds 'Unturned.exe'
-        $exeOk = $false; $exeSize = 0
-        if (Test-Path -LiteralPath $gameExe) { $exeSize = (Get-Item -LiteralPath $gameExe).Length; $exeOk = ($exeSize -ge 1MB) }
-        if ($finished -and (Test-Path -LiteralPath $helper) -and $exeOk -and $proc.ExitCode -eq 0) {
-            Write-Ok ("服务器文件下载/更新完成(Unturned.exe {0:N1} MB)" -f ($exeSize / 1MB))
+        $unityDll = Join-Path $u3ds 'UnityPlayer.dll'
+        $dataDir = Join-Path $u3ds 'Unturned_Data'
+        # Unturned.exe 只是 Unity 启动壳(约 658KB),大头在 UnityPlayer.dll 与 Unturned_Data;
+        # 以文件完整性为准。SteamCMD 首次自更新常返回非 0 退出码,不单独判失败。
+        $exeSize = 0; $dllSize = 0
+        if (Test-Path -LiteralPath $gameExe) { $exeSize = (Get-Item -LiteralPath $gameExe).Length }
+        if (Test-Path -LiteralPath $unityDll) { $dllSize = (Get-Item -LiteralPath $unityDll).Length }
+        $filesOk = ($exeSize -gt 100KB) -and ($dllSize -gt 10MB) -and (Test-Path -LiteralPath $dataDir -PathType Container)
+        if ($finished -and (Test-Path -LiteralPath $helper) -and $filesOk) {
+            if ($proc.ExitCode -ne 0) { Write-Info "SteamCMD 退出码 $($proc.ExitCode)(首次自更新常见),但服务器文件校验完整,按成功处理" }
+            Write-Ok ("服务器文件下载/更新完成(Unturned.exe {0:N0} KB, UnityPlayer.dll {1:N1} MB)" -f ($exeSize / 1KB), ($dllSize / 1MB))
             return $true
         }
-        Write-Warn2 "SteamCMD 退出码 $($proc.ExitCode),ServerHelper.bat 存在: $(Test-Path -LiteralPath $helper),Unturned.exe 大小: $exeSize 字节(须 >=1MB)"
+        Write-Warn2 "SteamCMD 退出码 $($proc.ExitCode),ServerHelper.bat 存在: $(Test-Path -LiteralPath $helper),Unturned.exe 大小: $exeSize 字节(须 >100KB),UnityPlayer.dll 大小: $dllSize 字节(须 >10MB),Unturned_Data 存在: $(Test-Path -LiteralPath $dataDir -PathType Container)"
         if ($attempt -lt 3) { Write-Info '稍等后自动重试(已下载部分会被 SteamCMD 复用,相当于续传)...'; Start-Sleep -Seconds 5 }
     }
     Show-PilotError 'USP005' 'SteamCMD 多次尝试仍未完成或 Unturned.exe 校验未通过'
@@ -683,7 +690,7 @@ function Invoke-SteamCmdUpdate {
 }
 
 # ---------------- 实例配置 Commands.dat / Workshop ----------------
-$script:ManagedKeys = @('Name', 'Map', 'MaxPlayers', 'Owner', 'Cheats', 'Password', 'PvE', 'Perspective', 'Port', 'Login_Token')
+$script:ManagedKeys = @('Name', 'Map', 'MaxPlayers', 'Owner', 'Cheats', 'Password', 'PvE', 'Perspective', 'Port', 'Mode', 'GSLT')
 function Get-CommandsPath { param($Cfg, [string]$Id) return (Join-Path (Join-Path (Get-InstanceDir $Cfg $Id) 'Server') 'Commands.dat') }
 function Read-Commands {
     param([string]$Path)
@@ -696,7 +703,9 @@ function Read-Commands {
             $spaceIdx = $trim.IndexOf(' ')
             if ($spaceIdx -gt 0) {
                 $key = $trim.Substring(0, $spaceIdx); $val = $trim.Substring($spaceIdx + 1).Trim()
-            } else { $key = $trim; $val = '' }
+            } else { $key = $trim; $val = '__FLAG__' }
+            # 旧版误把 GSLT 写成 Login_Token(游戏不认),读入时迁移为正确的 GSLT 命令,下次写入自动修正
+            if ($key -eq 'Login_Token') { $key = 'GSLT' }
             if ($script:ManagedKeys -contains $key) { $map[$key] = $val }
             else { $otherLines += $line }
         }
@@ -810,13 +819,12 @@ function Invoke-ConfigWizard {
         $values['Port'] = $portInput
         $pendingPort = [int]$portInput
     }
-    # 难度: Commands.dat 中 Mode/Difficulty 写法未经实机确认,稳妥方案=不写入 Commands.dat,
-    # 只记录偏好并提示在首次启动生成的 Config.txt 中调整(见 README 未验证边界)。
-    $diff = Read-PilotInput '难度偏好: 1=Easy 2=Normal 3=Hard (仅记录,需在 Config.txt 生效,回车不改)'
+    # 难度: Commands.dat 官方写法为 Mode Easy|Normal|Hard,直接写入托管字段
+    $diff = Read-PilotInput '难度: 1=Easy 2=Normal 3=Hard (回车不改)'
     $diffMap = @{ '1' = 'Easy'; '2' = 'Normal'; '3' = 'Hard' }
     if ($diffMap.ContainsKey($diff)) {
         $pendingDifficulty = $diffMap[$diff]
-        Write-Warn2 '难度未写入 Commands.dat(官方写法待实机验证,避免写错导致开服失败)。首次启动后请在实例根目录 Config.txt 里改难度;菜单"打开 Config.txt"可直达。'
+        $values['Mode'] = $diffMap[$diff]
     } elseif ($diff) { Show-PilotError 'USP008' '难度选项不合法'; return }
     $internet = Read-PilotInput '联机方式: 1=LAN+Server Code(朋友联机,零端口转发,默认) 2=Internet 公开列表(需 GSLT) (回车不改)'
     if ($internet -eq '1') { $pendingInternet = $false }
@@ -826,7 +834,7 @@ function Invoke-ConfigWizard {
         $gslt = Read-SecretText '粘贴 GSLT(掩码输入,回车跳过;工具不会把它写进日志)'
         if ($gslt) {
             if ($gslt -notmatch '^[A-Fa-f0-9]{16,64}$') { Write-Warn2 'GSLT 格式看起来不像十六进制令牌,已放弃写入,请核对后重试' }
-            else { $values['Login_Token'] = $gslt }
+            else { $values['GSLT'] = $gslt }
         }
     } elseif ($internet) { Show-PilotError 'USP008' '联机方式选项不合法'; return }
     try {
@@ -877,10 +885,10 @@ function Start-Server {
     if (-not $FromMonitor) { Remove-Item -LiteralPath $stopMarker -Force -ErrorAction SilentlyContinue }
     Ensure-InstanceConfig $Cfg $inst
     if ($inst.internet) {
-        # Internet 启动前查 Login_Token(H7)
+        # Internet 启动前查 Commands.dat 的 GSLT 命令(旧 Login_Token 写法读入时已迁移)
         $cmds = (Read-Commands (Get-CommandsPath $Cfg $inst.id)).Map
-        if (-not $cmds['Login_Token'] -or $cmds['Login_Token'] -notmatch '^[A-Fa-f0-9]{16,64}$') {
-            Show-PilotError 'USP008' 'Internet 模式缺少有效的 Login_Token(GSLT),已拒绝启动。请在配置向导选 Internet 并粘贴 GSLT;或改回 LAN+Server Code 朋友联机(不需要 GSLT)。'
+        if (-not $cmds['GSLT'] -or $cmds['GSLT'] -notmatch '^[A-Fa-f0-9]{16,64}$') {
+            Show-PilotError 'USP008' 'Internet 模式缺少有效的 GSLT,已拒绝启动。请在配置向导选 Internet 并粘贴 GSLT;或改回 LAN+Server Code 朋友联机(不需要 GSLT)。'
             return $false
         }
     }
@@ -1004,10 +1012,12 @@ function Get-LatestLogFile {
     param($Cfg)
     $inst = Get-CurrentInstance $Cfg
     if ($null -eq $inst) { return $null }
-    $dir = Get-InstanceDir $Cfg $inst.id
-    if (-not (Test-Path -LiteralPath $dir)) { return $null }
-    $logs = @(Get-ChildItem -LiteralPath $dir -Recurse -Filter '*.log' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending)
-    if ($logs.Count -gt 0) { return $logs[0].FullName }
+    # U3DS 服务器日志在 <U3DS>\Logs\Server_<实例ID>.log(不在实例目录内)
+    $logsDir = Join-Path (Get-U3dsPath $Cfg) 'Logs'
+    $current = Join-Path $logsDir ("Server_" + $inst.id + ".log")
+    if (Test-Path -LiteralPath $current) { return $current }
+    $prev = Join-Path $logsDir ("Server_" + $inst.id + "_Prev.log")
+    if (Test-Path -LiteralPath $prev) { return $prev }
     return $null
 }
 function Find-ServerCode {
@@ -1092,7 +1102,7 @@ function Clone-Instance {
     if (-not (Test-ValidServerId $id)) { Show-PilotError 'USP008' 'ServerID 格式不合法'; return }
     if ($null -ne (Get-Instance $Cfg $id)) { Show-PilotError 'USP008' '该实例已存在'; return }
     if ($null -ne (Get-ServerProcess $Cfg $src.id)) { Write-Warn2 '源实例运行中,克隆可能复制到不一致存档,建议停服后克隆'; if (-not (Read-YesNo '仍继续?' $false)) { return } }
-    Write-Warn2 '克隆会完整复制源实例配置,其中包含服务器密码与 GSLT(Login_Token)等敏感信息。克隆后请在配置向导改密码;同一 GSLT 不要两个实例同时上 Internet。'
+    Write-Warn2 '克隆会完整复制源实例配置,其中包含服务器密码与 GSLT等敏感信息。克隆后请在配置向导改密码;同一 GSLT 不要两个实例同时上 Internet。'
     if (-not (Read-YesNo '确认克隆(包含密码/GSLT)?' $false)) { Write-Info '已取消克隆'; return }
     try {
         $srcDir = Get-InstanceDir $Cfg $src.id
@@ -1370,7 +1380,7 @@ function Invoke-ImportServer {
 }
 function Invoke-ExportInstance {
     param($Cfg)
-    Write-Warn2 '导出包会包含服务器密码与 GSLT(Login_Token)等敏感配置。生成后不要公开分享、不要上传到公开网盘;迁移完成请删除导出包。'
+    Write-Warn2 '导出包会包含服务器密码与 GSLT等敏感配置。生成后不要公开分享、不要上传到公开网盘;迁移完成请删除导出包。'
     if (-not (Read-YesNo '确认生成导出包(包含密码/GSLT)?' $false)) { Write-Info '已取消导出'; return $false }
     $zip = Invoke-Backup $Cfg '导出/迁移'
     if ($zip) {
@@ -1419,7 +1429,7 @@ function Protect-SensitiveText {
     param([string]$Text)
     if (-not $Text) { return '' }
     $t = $Text
-    $t = $t -replace '(?im)^\s*(Login_Token|Password)\s+.*$', '$1 ***已脱敏***'
+    $t = $t -replace '(?im)^\s*(GSLT|Login_Token|Password)\s+.*$', '$1 ***已脱敏***'
     $t = [regex]::Replace($t, '(?i)("(?:login_token|token|password|passwd|pwd|gslt|secret)"\s*:\s*")[^"]*(")', '$1***已脱敏***$2')
     $t = [regex]::Replace($t, '(?i)\b(login_token|token|password|passwd|pwd|gslt|secret)\b(\s*[:=]\s*|\s+)(\S+)', '$1$2***已脱敏***')
     $t = [regex]::Replace($t, '(?i)(server\s*code\s*[:：]?\s*)[A-Za-z0-9-]{4,32}', '$1***已脱敏***')
@@ -1542,17 +1552,25 @@ function Invoke-ScheduleMenu {
     Write-Host '说明: 通过 schtasks 创建计划任务,到点调用本脚本;电脑需开机且已登录。定时重启会先提示安全停服流程,无人值守时请慎用。'
     Write-Host ' 1.每天定时备份  2.删除定时备份  3.崩溃自动拉起开关  4.返回'
     $choice = Read-PilotInput '请选择'
-    $taskName = 'UnturnedServerPilot-Backup'
+    $inst = Get-CurrentInstance $Cfg
+    if ($null -eq $inst) { Show-PilotError 'USP008' '没有实例,请先创建'; return }
+    # 任务名含实例,每个实例独立任务,到点明确备份创建任务时的实例
+    $taskName = 'UnturnedServerPilot-Backup-' + $inst.id
     if ($choice -eq '1') {
         $time = Read-PilotInput '每天几点备份(HH:mm,如 04:00)'
         if ($time -notmatch '^([01]\d|2[0-3]):[0-5]\d$') { Show-PilotError 'USP008' '时间格式应为 HH:mm(00:00-23:59)'; return }
         $scriptPath = Join-Path $script:Root 'pilot.ps1'
-        $tr = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$scriptPath`" -Action Backup -NonInteractive"
-        & schtasks /Create /TN $taskName /TR $tr /SC DAILY /ST $time /F | Out-Null
-        if ($LASTEXITCODE -eq 0) { Write-Ok "已创建每天 $time 定时备份" } else { Show-PilotError 'USP999' "schtasks 退出码 $LASTEXITCODE" }
+        $tr = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$scriptPath`" -Action Backup -InstanceId `"$($inst.id)`" -NonInteractive"
+        # PS 5.1 传原生程序参数时会吞内层引号:先把内层 " 转义为 \",schtasks 解析后存入的才是带引号的完整命令(路径含空格也安全)
+        $trArg = $tr.Replace('"', '\"')
+        & schtasks /Create /TN $taskName /TR $trArg /SC DAILY /ST $time /F | Out-Null
+        if ($LASTEXITCODE -eq 0) { Write-Ok "已创建每天 $time 定时备份(实例 $($inst.id),任务 $taskName)" } else { Show-PilotError 'USP999' "schtasks 退出码 $LASTEXITCODE" }
     } elseif ($choice -eq '2') {
         & schtasks /Delete /TN $taskName /F | Out-Null
-        if ($LASTEXITCODE -eq 0) { Write-Ok '已删除定时备份' } else { Write-Warn2 "删除定时备份未成功或任务原本不存在(schtasks 退出码 $LASTEXITCODE)" }
+        $rc = $LASTEXITCODE
+        # 顺手清掉旧版全局任务名(不带实例的那个),不存在也无妨
+        & schtasks /Delete /TN 'UnturnedServerPilot-Backup' /F 2>$null | Out-Null
+        if ($rc -eq 0) { Write-Ok "已删除实例 $($inst.id) 的定时备份" } else { Write-Warn2 "删除定时备份未成功或任务原本不存在(schtasks 退出码 $rc)" }
     } elseif ($choice -eq '3') {
         $current = [bool]$Cfg.autoRestartOnCrash
         Write-Host "当前崩溃自动拉起: $current"
@@ -1801,7 +1819,7 @@ function Invoke-MainMenu {
                 '20' {
                     $inst = Get-CurrentInstance $Cfg
                     $configTxt = Join-Path (Get-InstanceDir $Cfg $inst.id) 'Config.txt'
-                    if (Test-Path -LiteralPath $configTxt) { Start-Process notepad.exe -ArgumentList ('"' + $configTxt + '"'); Write-Info "已打开 $configTxt(改难度等在这里;改前停服,改后重启)" }
+                    if (Test-Path -LiteralPath $configTxt) { Start-Process notepad.exe -ArgumentList ('"' + $configTxt + '"'); Write-Info "已打开 $configTxt(难度在配置向导里改 Mode;这里改其他高级项,改前停服,改后重启)" }
                     else { Write-Warn2 'Config.txt 还不存在: 它由游戏首次启动在实例根目录生成。先启动一次服务器再来。' }
                 }
                 '0' { return $true }
@@ -1827,8 +1845,8 @@ try {
             Show-PilotError 'USP008' "实例不存在: $InstanceId"
             $script:ExitCode = 1
         } else {
+            # 只在本次进程内切换实例(定时备份/监控),不改写 pilot.json 的 currentInstance
             $cfg.currentInstance = $InstanceId
-            Save-Config $cfg
         }
     }
     if ($script:ExitCode -eq 0) {

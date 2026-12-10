@@ -1,9 +1,10 @@
 ﻿<#
 打包 Release: 生成 UnturnedServerPilot-v<版本>.zip + SHA256
-用法: powershell -ExecutionPolicy Bypass -File tools\打包Release.ps1 [-Version 1.0.1]
-只打包工具文件,绝不打包 steamcmd/U3DS/备份/日志等游戏本体与本地数据。
+用法: powershell -ExecutionPolicy Bypass -File tools\打包Release.ps1 [-Version 1.0.2]
+玩家 ZIP 只含: 入口 bat、pilot.ps1、预编译 exe(存在时)或图形界面说明、用户文档、LICENSE、模板 pilot.json。
+绝不打包 .github/src/tools/内部清单,也不打包 steamcmd/U3DS/备份/日志等游戏本体与本地数据。
 #>
-param([string]$Version = '1.0.1')
+param([string]$Version = '1.0.2')
 $ErrorActionPreference = 'Stop'
 try {
     $root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
@@ -14,14 +15,36 @@ try {
     $staging = Join-Path $outDir 'staging'
     if (Test-Path -LiteralPath $staging) { Remove-Item -LiteralPath $staging -Recurse -Force }
     New-Item -ItemType Directory -Path $staging -Force | Out-Null
-    # 不打包工作区现配置 pilot.json(可能含本地实例信息),改用下方模板生成(S3)
-    $include = @('一键开服.bat', '管理面板.bat', 'build.bat', 'pilot.ps1',
-        'README.md', 'LICENSE', 'CHANGELOG.md', '.gitignore', 'src', 'docs', 'tools', '.github')
+    $include = @('一键开服.bat', '管理面板.bat', 'pilot.ps1', 'README.md', 'LICENSE', 'CHANGELOG.md')
     foreach ($item in $include) {
         $srcPath = Join-Path $root $item
-        if (Test-Path -LiteralPath $srcPath) { Copy-Item -LiteralPath $srcPath -Destination $staging -Recurse -Force }
-        else { Write-Warning "缺少文件,已跳过: $item" }
+        if (Test-Path -LiteralPath $srcPath) { Copy-Item -LiteralPath $srcPath -Destination $staging -Force }
+        else { throw "缺少必需文件: $item" }
     }
+    # 用户文档(只带这三份,不带内部清单)
+    $docsOut = Join-Path $staging 'docs'
+    New-Item -ItemType Directory -Path $docsOut -Force | Out-Null
+    foreach ($doc in @('使用说明.md', '错误码对照表.md', 'OpenMod与插件说明.md')) {
+        $docPath = Join-Path (Join-Path $root 'docs') $doc
+        if (Test-Path -LiteralPath $docPath) { Copy-Item -LiteralPath $docPath -Destination $docsOut -Force }
+        else { throw "缺少用户文档: docs\$doc" }
+    }
+    # 预编译 exe: CI 或本地 build.bat 编出后放在根目录则打入;没有则放说明文件,不让玩家自己编译
+    $exePath = Join-Path $root 'UnturnedServerPilot.exe'
+    if (Test-Path -LiteralPath $exePath) {
+        Copy-Item -LiteralPath $exePath -Destination $staging -Force
+    } else {
+        $note = @(
+            '图形界面说明',
+            '',
+            '本 ZIP 未包含预编译的 UnturnedServerPilot.exe(打包时未编译)。',
+            '开服与全部管理功能用 一键开服.bat / 管理面板.bat 即可,不受影响。',
+            '想要图形界面: 到 GitHub Release 下载带 exe 的正式包;或从源码仓库下载后双击 build.bat 用系统 csc.exe 编译。'
+        ) -join "`r`n"
+        [System.IO.File]::WriteAllText((Join-Path $staging '图形界面说明.txt'), $note, (New-Object System.Text.UTF8Encoding($true)))
+        Write-Warning '未找到 UnturnedServerPilot.exe,已放入图形界面说明.txt 代替'
+    }
+    # 不打包工作区现配置 pilot.json(可能含本地实例信息),改用模板生成
     $template = [ordered]@{
         version = $Version; u3dsPath = ''; currentInstance = 'MyServer'
         downloadSource = 'Official'; allowMirrors = $false; mirrors = @()

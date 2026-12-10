@@ -1,5 +1,19 @@
 # Changelog
 
+## v1.0.2 - 2026-12-10
+
+外部审查修复版：
+
+- 日志路径：服务器日志改读 `U3DS\Logs\Server_<实例ID>.log`（就绪等待、Server Code 解析、查看日志、日志诊断、诊断报告全部修正）。
+- 下载校验：Unturned.exe 只要求 >100KB（本体是 Unity 启动壳），另校验 UnityPlayer.dll >10MB 与 Unturned_Data 目录；SteamCMD 退出码非 0 不再单独判失败，以文件完整性为准。
+- 配置保留：PvE、Cheats 等无值开关行读入为标记，改其他配置不再被静默删除。
+- GSLT 与难度：GSLT 改写 Commands.dat 的 `GSLT` 命令（旧 `Login_Token` 行自动迁移）；难度写入 `Mode Easy|Normal|Hard`。
+- 定时备份：计划任务名含实例并传 `-InstanceId`，引号转义兼容含空格路径；命令行指定实例不再改写 pilot.json 的当前实例。
+- 图形界面：状态灯读 pilot.json 的 u3dsPath（导入外部 U3DS 也准）；关窗口只终止工具 PowerShell、不连带杀游戏服务器（有任务时先确认）；DPI 感知。
+- 打包与 CI：玩家 Release ZIP 只含入口 bat、pilot.ps1、预编译 exe（或图形界面说明）、用户文档、LICENSE、模板配置；新增 GitHub Actions（windows-latest）做 PowerShell 5.1 解析、csc 编译与干净打包。
+
+已知边界：仍未在真实 Windows 机器实机验证全流程（静态验证 + CI 解析/编译，见 README）。
+
 ## v1.0.1 - 2026-12-10
 
 审查修复版（安全与可靠性）：

@@ -7,6 +7,8 @@ using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows.Forms;
 
@@ -14,9 +16,14 @@ namespace UnturnedServerPilot
 {
     internal static class Program
     {
+        [DllImport("user32.dll")]
+        private static extern bool SetProcessDPIAware();
+
         [STAThread]
         private static void Main()
         {
+            // DPI 感知:125%-150% 缩放下不被系统位图拉伸发糊(旧系统无此 API 时忽略)
+            try { SetProcessDPIAware(); } catch { }
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             Application.Run(new MainForm());
@@ -53,6 +60,7 @@ namespace UnturnedServerPilot
             ForeColor = TextMain;
             Font = new Font("Microsoft YaHei UI", 10F);
             StartPosition = FormStartPosition.CenterScreen;
+            AutoScaleMode = AutoScaleMode.Dpi;
 
             Label title = new Label();
             title.Text = "UnturnedServerPilot";
@@ -114,11 +122,19 @@ namespace UnturnedServerPilot
             AppendLog("就绪。点「一键开服」开始:预检 -> 下载 SteamCMD -> 下载服务器 -> 启动。");
             AppendLog("下载走 Steam 官方 CDN(有国内节点),失败自动重试;详细中文报错见弹窗与 logs 文件夹。");
 
-            FormClosing += delegate
+            FormClosing += delegate(object sender, FormClosingEventArgs e)
             {
+                // 有任务在跑时先确认:只终止工具的 PowerShell 进程,绝不连带杀游戏服务器
+                if (HasRunningPilotProc())
+                {
+                    DialogResult r = MessageBox.Show(
+                        "有任务正在运行(下载/启动等)。关闭窗口只会终止工具的 PowerShell 任务,不会关闭游戏服务器(已启动的服务器会继续运行);正在下载的 SteamCMD 等子进程可能残留。\n\n确定关闭吗?",
+                        "UnturnedServerPilot", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
+                    if (r != DialogResult.Yes) { e.Cancel = true; return; }
+                }
                 statusTimer.Stop();
                 statusTimer.Dispose();
-                KillCurrentProc();
+                StopCurrentPilotProcOnly();
             };
             statusTimer = new System.Windows.Forms.Timer();
             statusTimer.Interval = 3000;
@@ -143,11 +159,32 @@ namespace UnturnedServerPilot
             Controls.Add(button);
         }
 
+        private string GetU3dsDir()
+        {
+            // 读 pilot.json 的 u3dsPath(导入外部 U3DS 时状态灯才准);为空/不存在则用工具目录下 U3DS
+            try
+            {
+                string cfgPath = Path.Combine(rootDir, "pilot.json");
+                if (File.Exists(cfgPath))
+                {
+                    string text = File.ReadAllText(cfgPath);
+                    Match m = Regex.Match(text, "\"u3dsPath\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"");
+                    if (m.Success)
+                    {
+                        string p = m.Groups[1].Value.Replace("\\\\", "\\").Replace("\\\"", "\"");
+                        if (p.Length > 0 && Directory.Exists(p)) return p;
+                    }
+                }
+            }
+            catch { }
+            return Path.Combine(rootDir, "U3DS");
+        }
+
         private bool IsServerRunning()
         {
             try
             {
-                string u3dsPrefix = Path.Combine(rootDir, "U3DS") + Path.DirectorySeparatorChar;
+                string u3dsPrefix = GetU3dsDir().TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
                 bool found = false;
                 Process[] procs = Process.GetProcessesByName("Unturned");
                 foreach (Process p in procs)
@@ -297,26 +334,25 @@ namespace UnturnedServerPilot
             thread.Start();
         }
 
-        private void KillCurrentProc()
+        private bool HasRunningPilotProc()
+        {
+            Process proc;
+            lock (procLock) { proc = currentProc; }
+            try { return proc != null && !proc.HasExited; }
+            catch { return false; }
+        }
+
+        private void StopCurrentPilotProcOnly()
         {
             Process proc;
             lock (procLock) { proc = currentProc; }
             if (proc == null) return;
             try
             {
+                // 只杀工具自己的 PowerShell 进程,绝不用 taskkill /T 连带杀游戏服务器
                 if (!proc.HasExited)
                 {
-                    // 终止子进程树(pilot.ps1 及其 curl/SteamCMD 子进程),避免 GUI 关闭后残留
-                    try
-                    {
-                        ProcessStartInfo killPsi = new ProcessStartInfo();
-                        killPsi.FileName = "taskkill.exe";
-                        killPsi.Arguments = "/PID " + proc.Id + " /T /F";
-                        killPsi.UseShellExecute = false;
-                        killPsi.CreateNoWindow = true;
-                        using (Process killer = Process.Start(killPsi)) { killer.WaitForExit(5000); }
-                    }
-                    catch { try { proc.Kill(); } catch { } }
+                    proc.Kill();
                     proc.WaitForExit(5000);
                 }
             }

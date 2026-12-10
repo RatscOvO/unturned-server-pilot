@@ -34,6 +34,7 @@ namespace UnturnedServerPilot
     {
         private readonly string rootDir;
         private readonly Label statusLabel;
+        private readonly Label instanceLabel;
         private readonly ProgressBar progress;
         private readonly TextBox logBox;
         private readonly System.Windows.Forms.Timer statusTimer;
@@ -51,6 +52,7 @@ namespace UnturnedServerPilot
 
         public MainForm()
         {
+            SuspendLayout();
             rootDir = AppDomain.CurrentDomain.BaseDirectory;
             Text = "UnturnedServerPilot - Unturned 一键开服";
             Width = 860;
@@ -60,6 +62,7 @@ namespace UnturnedServerPilot
             ForeColor = TextMain;
             Font = new Font("Microsoft YaHei UI", 10F);
             StartPosition = FormStartPosition.CenterScreen;
+            AutoScaleDimensions = new SizeF(96F, 96F);
             AutoScaleMode = AutoScaleMode.Dpi;
 
             Label title = new Label();
@@ -75,22 +78,41 @@ namespace UnturnedServerPilot
             subtitle.SetBounds(26, 54, 640, 22);
             Controls.Add(subtitle);
 
+            instanceLabel = new Label();
+            instanceLabel.Text = "当前实例: 读取中...";
+            instanceLabel.Font = new Font("Microsoft YaHei UI", 11F, FontStyle.Bold);
+            instanceLabel.ForeColor = Accent;
+            instanceLabel.SetBounds(26, 82, 640, 24);
+            Controls.Add(instanceLabel);
+
             statusLabel = new Label();
             statusLabel.Text = "● 状态检测中...";
             statusLabel.Font = new Font("Microsoft YaHei UI", 12F, FontStyle.Bold);
             statusLabel.ForeColor = Gray;
-            statusLabel.SetBounds(26, 86, 500, 26);
+            statusLabel.SetBounds(26, 108, 480, 26);
             Controls.Add(statusLabel);
+
+            Button copyCodeButton = new Button();
+            copyCodeButton.Text = "复制 Server Code";
+            copyCodeButton.SetBounds(530, 104, 190, 34);
+            copyCodeButton.FlatStyle = FlatStyle.Flat;
+            copyCodeButton.FlatAppearance.BorderSize = 0;
+            copyCodeButton.BackColor = Card;
+            copyCodeButton.ForeColor = TextMain;
+            copyCodeButton.Font = new Font("Microsoft YaHei UI", 11F);
+            copyCodeButton.Cursor = Cursors.Hand;
+            copyCodeButton.Click += delegate { RunPilot("CopyJoinInfo", "复制 Server Code"); };
+            Controls.Add(copyCodeButton);
 
             progress = new ProgressBar();
             progress.Style = ProgressBarStyle.Marquee;
             progress.MarqueeAnimationSpeed = 0;
-            progress.SetBounds(26, 118, 790, 14);
+            progress.SetBounds(26, 144, 790, 14);
             progress.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             Controls.Add(progress);
 
             int x = 26;
-            int y = 148;
+            int y = 172;
             AddButton("一键开服", x, y, true, delegate { RunPilot("OneClick", "一键开服"); });
             AddButton("启动服务器", x + 170, y, false, delegate { RunPilot("Start", "启动服务器"); });
             AddButton("安全停止", x + 340, y, false, delegate { RunPilot("Stop", "安全停止"); });
@@ -116,7 +138,7 @@ namespace UnturnedServerPilot
             logBox.ForeColor = TextMain;
             logBox.BorderStyle = BorderStyle.None;
             logBox.Font = new Font("Consolas", 9.5F);
-            logBox.SetBounds(26, y + 86, 790, 210);
+            logBox.SetBounds(26, y + 86, 790, 186);
             logBox.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
             Controls.Add(logBox);
             AppendLog("就绪。点「一键开服」开始:预检 -> 下载 SteamCMD -> 下载服务器 -> 启动。");
@@ -136,6 +158,8 @@ namespace UnturnedServerPilot
                 statusTimer.Dispose();
                 StopCurrentPilotProcOnly();
             };
+            ResumeLayout(false);
+            PerformLayout();
             statusTimer = new System.Windows.Forms.Timer();
             statusTimer.Interval = 3000;
             statusTimer.Tick += delegate { RefreshStatus(); };
@@ -203,8 +227,27 @@ namespace UnturnedServerPilot
             return false;
         }
 
+        private string GetSelectedInstanceText()
+        {
+            try
+            {
+                string cfgPath = Path.Combine(rootDir, "pilot.json");
+                if (!File.Exists(cfgPath)) return "当前实例: 未配置(先一键开服生成)";
+                string text = File.ReadAllText(cfgPath);
+                Match cur = Regex.Match(text, "\"currentInstance\"\s*:\s*\"((?:\\\\.|[^\"\\\\])*)\"");
+                if (!cur.Success) return "当前实例: 未知";
+                string id = cur.Groups[1].Value.Replace("\\\\", "\\").Replace("\\\"", "\"");
+                string pattern = "\"id\"\s*:\s*\"" + Regex.Escape(id) + "\"[\s\S]*?\"port\"\s*:\s*(\d+)";
+                Match pm = Regex.Match(text, pattern);
+                if (pm.Success) return "当前实例: " + id + "  ·  端口 " + pm.Groups[1].Value + "/" + (int.Parse(pm.Groups[1].Value) + 1);
+                return "当前实例: " + id;
+            }
+            catch { return "当前实例: 读取失败"; }
+        }
+
         private void RefreshStatus()
         {
+            instanceLabel.Text = GetSelectedInstanceText();
             if (busy)
             {
                 statusLabel.Text = "● 忙碌中(下载/启动,请看下方日志)...";

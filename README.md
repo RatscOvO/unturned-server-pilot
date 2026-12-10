@@ -11,7 +11,7 @@
 3. 把服务器控制台显示的 **Server Code** 发给朋友，朋友在游戏里用 Connect 输入即可加入（LAN + Server Code，零端口转发）。
 
 改服务器名/地图/密码/模组：双击 **`管理面板.bat`**。
-想要图形界面：Release ZIP 里带预编译的 `UnturnedServerPilot.exe`，双击即可（需与 `pilot.ps1` 同目录）；从源码仓库下载的可用 `build.bat` 用系统自带 csc.exe 编译。
+想要图形界面：Release ZIP 里带预编译的 `UnturnedServerPilot.exe`，双击即可（需与 `pilot.ps1` 同目录），顶部显示当前实例与端口，开服后点「复制 Server Code」即可发给朋友；从源码仓库下载的可用 `build.bat` 用系统自带 csc.exe 编译。打 tag / 手动触发 CI 时，GitHub Actions（windows-latest）会用 csc.exe 编译 EXE 并随干净 ZIP 一起上传 artifact。
 
 ## 功能一览
 
@@ -25,7 +25,7 @@
 | 模组插件 | Workshop 粘贴链接/ID 添加删除；Rocket（随服 LDM 版）一键启用/停用；插件 DLL 列表/启用禁用；OpenMod 手动指引 |
 | 备份迁移 | 带时间戳备份、保留份数（下限 1）、回档先解临时目录校验条目穿越再整体替换、回档/更新前自动备份失败则中止、导入已有 U3DS、导出实例迁移（生成前警告含密码/GSLT） |
 | 诊断 | 日志查看、常见报错自动诊断（端口/模组/配置/GSLT）、脱敏诊断报告导出（Server Code/token/password/IP/Steam64ID/用户路径）、性能监控（CPU/内存/运行时长） |
-| 联机 | 加入信息一键复制（Server Code 日志解析）、端口检测、UPnP/端口转发引导、防火墙规则添加（单独提权） |
+| 联机 | 加入信息一键复制（Server Code 日志解析，GUI「复制 Server Code」按钮 / `-Action CopyJoinInfo`）、端口检测、UPnP/端口转发引导、防火墙规则添加（单独提权） |
 | 报错体验 | 全中文报错 + 错误码（USP001–USP999，见 `docs/错误码对照表.md`），窗口不闪退 |
 | 兼容性 | Win10/Win11、中文/空格路径、非管理员可运行、旧硬件只提示不硬拦、.NET/PowerShell 依赖检测 |
 
@@ -36,7 +36,8 @@
 - **难度与 GSLT**：难度按官方写法写入 `Commands.dat` 的 `Mode Easy|Normal|Hard`；GSLT 写入 `Commands.dat` 的 `GSLT <令牌>` 命令（旧版误写的 `Login_Token` 行会在下次保存配置时自动迁移修正）。
 - **Rocket**：原版 Rocket 已停更，本工具使用随服务器分发的 `Extras/Rocket.Unturned`（LDM 方式复制到 `Modules/`），插件放 `Servers/<实例>/Rocket/Plugins/`。工具不会自动下载任意 DLL。
 - **配置与退出码**：`pilot.json` 加载时逐项校验实例 id/端口/类型，不合法拒绝加载；脚本失败以退出码 1 结束，bat/GUI/计划任务可感知；`-NonInteractive` 模式确认走默认或报错，绝不卡死等待输入。
-- **未实机验证（诚实标注）**：v1.0.2 修复了外部审查发现的日志路径、下载校验、配置开关保留、GSLT 写法等问题，并通过静态验证与 GitHub Actions 的 Windows PowerShell 5.1 解析/csc 编译检查；但**尚未在真实 Windows 机器上完整跑通**下载→开服→朋友加入全流程。欢迎按 `docs/使用说明.md` 实测并带脱敏诊断报告提 Issue。
+- **高级配置**：管理面板菜单 20 优先打开实例根目录的 `Config.json`（现代 U3DS），不存在时回退旧版 `Config.txt`。
+- **未实机验证（诚实标注）**：v1.0.3 在 v1.0.2 外部审查修复基础上完善 GUI 高 DPI、实例/端口展示与复制 Server Code、菜单分组和高级配置兼容，并通过静态验证与 GitHub Actions 的 Windows PowerShell 5.1 解析/csc 编译检查；但**尚未在真实 Windows 机器上完整跑通**下载→开服→朋友加入全流程。欢迎按 `docs/使用说明.md` 实测并带脱敏诊断报告提 Issue。
 
 ## 文档
 

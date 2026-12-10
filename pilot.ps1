@@ -1,5 +1,5 @@
 ﻿<#
-UnturnedServerPilot v1.0.2 - Unturned 专用服务器一键开服工具
+UnturnedServerPilot v1.0.3 - Unturned 专用服务器一键开服工具
 PowerShell 5.1 (Windows 10/11 自带), 零依赖.
 用法: 双击 一键开服.bat / 管理面板.bat; 或 powershell -File pilot.ps1 -Action Menu
 说明: 本工具不分发游戏本体; 服务器文件由 SteamCMD 从 Steam 官方 CDN 下载 (AppID 1110390).
@@ -11,7 +11,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $script:NonInteractive = [bool]$NonInteractive
-$script:Version = '1.0.2'
+$script:Version = '1.0.3'
 # 强制 TLS 1.2(旧系统默认可能协商低版本被 CDN 拒绝)
 try { [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12 } catch { }
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
@@ -108,7 +108,7 @@ function Pause-Return {
 # ---------------- 配置 pilot.json ----------------
 function Get-DefaultConfig {
     return [ordered]@{
-        version = '1.0.2'
+        version = '1.0.3'
         u3dsPath = ''            # 空 = 工具目录下 U3DS; 导入已有服务器时填其路径
         currentInstance = 'MyServer'
         downloadSource = 'Official'  # 默认只用官方源;Auto/Manual 仅在 allowMirrors=true(显式 opt-in)时生效
@@ -756,7 +756,7 @@ function Ensure-InstanceConfig {
         Write-Commands $Cfg $Inst.id $values
         Write-Ok "已生成默认配置: $cmdPath"
     }
-    # Config.txt(新格式)由游戏首次启动生成;工具不乱造格式,存在时提供编辑入口
+    # 高级配置 Config.json(现代 U3DS)/Config.txt(旧版)由游戏首次启动生成;工具不乱造格式,存在时提供编辑入口
     $workshopPath = Join-Path $dir 'WorkshopDownloadConfig.json'
     if (-not (Test-Path -LiteralPath $workshopPath)) {
         $obj = [ordered]@{ File_IDs = @() }
@@ -1534,6 +1534,7 @@ function Show-UpnpGuide {
 function Copy-JoinInfo {
     param($Cfg)
     $inst = Get-CurrentInstance $Cfg
+    if ($null -eq $inst) { Show-PilotError 'USP008' '没有实例,请先创建'; return $false }
     $cmds = (Read-Commands (Get-CommandsPath $Cfg $inst.id)).Map
     $code = Find-ServerCode $Cfg
     $lines = @()
@@ -1543,8 +1544,12 @@ function Copy-JoinInfo {
     else { $lines += '加入: 等服务器加载完后看控制台 Server Code,用 Connect 输入' }
     if ($cmds['Password']) { $lines += '有密码: 请向服主索取(工具不自动复制密码)' }
     $text = $lines -join "`r`n"
-    try { Set-Clipboard -Value $text; Write-Ok '加入信息已复制到剪贴板(不含密码/GSLT)' }
-    catch { Write-Host $text }
+    if (-not $inst.internet -and -not $code) {
+        Write-Warn2 '暂未从日志解析到 Server Code(服务器可能未启动或还没加载完),未复制。请等日志出现 Loading level: 100% 后重试。'
+        return $false
+    }
+    try { Set-Clipboard -Value $text; Write-Ok '加入信息已复制到剪贴板(不含密码/GSLT)'; return $true }
+    catch { Write-Host $text; Write-Warn2 '剪贴板不可用,加入信息已打印在上方,请手动复制。'; return $false }
 }
 function Invoke-ScheduleMenu {
     param($Cfg)
@@ -1732,22 +1737,26 @@ function Show-StatusLine {
 function Invoke-MainMenu {
     param($Cfg)
     if ($script:NonInteractive) {
-        Show-PilotError 'USP008' '管理面板菜单需要交互,不能与 -NonInteractive 一起用。请用 -Action OneClick/Start/Stop/Backup/Precheck。'
+        Show-PilotError 'USP008' '管理面板菜单需要交互,不能与 -NonInteractive 一起用。请用 -Action OneClick/Start/Stop/Backup/Precheck/CopyJoinInfo。'
         return $false
     }
     while ($true) {
         Write-Title 'UnturnedServerPilot 管理面板'
         Show-StatusLine $Cfg
-        Write-Host '  1. 一键开服(预检+下载+启动)      2. 启动服务器'
-        Write-Host '  3. 安全停止服务器                4. 重启服务器'
-        Write-Host '  5. 配置向导(名/地图/密码等)      6. 多实例管理'
-        Write-Host '  7. Workshop 模组                 8. Rocket / 插件'
-        Write-Host '  9. 备份 / 回档                   10. 更新 / 修复服务器'
-        Write-Host '  11. 日志查看与诊断               12. 加入信息 / 端口 / 防火墙'
-        Write-Host '  13. 管理员/白名单/封禁           14. 导入已有 / 导出迁移'
-        Write-Host '  15. 定时备份 / 崩溃拉起          16. 性能监控'
-        Write-Host '  17. 环境预检                     18. 下载源设置/测速'
-        Write-Host '  19. 常见问题排查                 20. 打开 Config.txt'
+        Write-Host '  [核心开服]' -ForegroundColor Cyan
+        Write-Host '    1. 一键开服(预检+下载+启动)    2. 启动服务器'
+        Write-Host '    3. 安全停止服务器              4. 重启服务器'
+        Write-Host '    10. 更新 / 修复服务器          17. 环境预检'
+        Write-Host '  [实例与配置]' -ForegroundColor Cyan
+        Write-Host '    5. 配置向导(名/地图/密码等)    6. 多实例管理'
+        Write-Host '    13. 管理员/白名单/封禁         14. 导入已有 / 导出迁移'
+        Write-Host '    20. 打开高级配置(Config.json)  18. 下载源设置/测速'
+        Write-Host '  [模组与插件]' -ForegroundColor Cyan
+        Write-Host '    7. Workshop 模组               8. Rocket / 插件'
+        Write-Host '  [备份与诊断]' -ForegroundColor Cyan
+        Write-Host '    9. 备份 / 回档                 15. 定时备份 / 崩溃拉起'
+        Write-Host '    11. 日志查看与诊断             12. 加入信息 / 端口 / 防火墙'
+        Write-Host '    16. 性能监控                   19. 常见问题排查'
         Write-Host '  0. 退出'
         $choice = Read-PilotInput '请选择'
         try {
@@ -1818,9 +1827,14 @@ function Invoke-MainMenu {
                 '19' { Show-Faq }
                 '20' {
                     $inst = Get-CurrentInstance $Cfg
-                    $configTxt = Join-Path (Get-InstanceDir $Cfg $inst.id) 'Config.txt'
-                    if (Test-Path -LiteralPath $configTxt) { Start-Process notepad.exe -ArgumentList ('"' + $configTxt + '"'); Write-Info "已打开 $configTxt(难度在配置向导里改 Mode;这里改其他高级项,改前停服,改后重启)" }
-                    else { Write-Warn2 'Config.txt 还不存在: 它由游戏首次启动在实例根目录生成。先启动一次服务器再来。' }
+                    $instDir = Get-InstanceDir $Cfg $inst.id
+                    $configJson = Join-Path $instDir 'Config.json'
+                    $configTxt = Join-Path $instDir 'Config.txt'
+                    $advancedConfig = $null
+                    if (Test-Path -LiteralPath $configJson) { $advancedConfig = $configJson }
+                    elseif (Test-Path -LiteralPath $configTxt) { $advancedConfig = $configTxt }
+                    if ($advancedConfig) { Start-Process notepad.exe -ArgumentList ('"' + $advancedConfig + '"'); Write-Info "已打开 $advancedConfig(现代 U3DS 为 Config.json,旧版为 Config.txt;难度在配置向导里改 Mode;这里改其他高级项,改前停服,改后重启)" }
+                    else { Write-Warn2 '高级配置还不存在: Config.json(现代 U3DS)或 Config.txt(旧版)由游戏首次启动在实例根目录生成。先启动一次服务器再来。' }
                 }
                 '0' { return $true }
                 default { Write-Warn2 '请输入菜单数字' }
@@ -1859,8 +1873,9 @@ try {
             'Backup' { $actionResult = Invoke-Backup $cfg '计划任务/命令行' }
             'Monitor' { $actionResult = Invoke-MonitorLoop $cfg }
             'Precheck' { $actionResult = Invoke-Precheck $cfg }
+            'CopyJoinInfo' { $actionResult = Copy-JoinInfo $cfg }
             default {
-                Show-PilotError 'USP008' "未知 Action: $Action(可用 OneClick/Menu/Start/Stop/Backup/Monitor/Precheck)"
+                Show-PilotError 'USP008' "未知 Action: $Action(可用 OneClick/Menu/Start/Stop/Backup/Monitor/Precheck/CopyJoinInfo)"
                 $actionResult = $false
             }
         }

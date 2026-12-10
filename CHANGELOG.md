@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.0.3 - 2026-12-10
+
+细节与体验版：
+
+- 图形界面高 DPI：构造控件前 SuspendLayout，显式 AutoScaleDimensions 96F + AutoScaleMode.Dpi，构造后 ResumeLayout/PerformLayout，125%–150% 缩放下按比例放大不裁切。
+- 图形界面顶部显示当前选中实例名与端口（读 pilot.json，每 3 秒刷新）；状态栏旁新增「复制 Server Code」按钮，调用 pilot.ps1 -Action CopyJoinInfo -NonInteractive（新增该 Action；解析不到 Code 时明确报错不复制占位文本）。
+- 管理面板主菜单按核心开服 / 实例与配置 / 模组与插件 / 备份与诊断分组对齐排版（编号不变）。
+- 高级配置兼容现代 U3DS：菜单 20 优先打开实例根目录 Config.json，不存在时回退旧版 Config.txt，文案同步。
+- CI：保留 windows-latest 的 PowerShell 5.1 解析与 csc 编译；push main / 打 v* tag / 手动 workflow_dispatch 时编译 UnturnedServerPilot.exe、打包带 EXE 的干净 ZIP 并上传 artifact（本地打包无 EXE 时仍放图形界面说明.txt）。
+
+已知边界：仍未在真实 Windows 机器实机验证全流程（静态验证 + CI 解析/编译，见 README）。
+
 ## v1.0.2 - 2026-12-10
 
 外部审查修复版：

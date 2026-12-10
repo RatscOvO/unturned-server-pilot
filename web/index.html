@@ -1,64 +1,161 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="light">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>UnturnedServerPilot v2.0.0 指挥台</title>
+<title>UnturnedServerPilot v2.1.0 指挥台</title>
+<script>try{var t=localStorage.getItem('pilot-theme');if(t==='light'||t==='soft'||t==='night')document.documentElement.dataset.theme=t}catch(e){}</script>
 <style>
-*{box-sizing:border-box}body{margin:0;font-family:"Microsoft YaHei UI","Segoe UI",system-ui,sans-serif;color:#17233b;background:linear-gradient(135deg,#F4F7FB,#EBF1FA);min-height:100vh}
+:root{--spring:cubic-bezier(0.34,1.56,0.64,1)}
+html[data-theme="light"]{--text:#17233b;--muted:#5b6b84;--card:rgba(255,255,255,.55);--card2:rgba(255,255,255,.72);--border:rgba(255,255,255,.85);--edge:rgba(37,99,235,.14);--input:rgba(255,255,255,.75);--input-border:rgba(100,116,139,.35);--accent:#2563eb;--accent2:#06b6d4;--blob1:#93c5fd;--blob2:#a5f3fc;--blob3:#ddd6fe;--blob4:#bbf7d0;--base:#eef3fb;--shadow:rgba(30,64,175,.14);--sheen:rgba(255,255,255,.65);--secondary:rgba(226,232,240,.8);--secondary-text:#1e293b;--table-line:rgba(100,116,139,.18)}
+html[data-theme="soft"]{--text:#3d4438;--muted:#75806d;--card:rgba(255,253,244,.58);--card2:rgba(255,253,244,.78);--border:rgba(255,255,255,.9);--edge:rgba(101,163,13,.16);--input:rgba(255,255,250,.8);--input-border:rgba(120,130,105,.35);--accent:#65a30d;--accent2:#d97706;--blob1:#d9f99d;--blob2:#fde68a;--blob3:#fed7aa;--blob4:#a7f3d0;--base:#f5f2e4;--shadow:rgba(101,120,60,.16);--sheen:rgba(255,255,255,.7);--secondary:rgba(231,229,205,.85);--secondary-text:#44403c;--table-line:rgba(120,130,105,.2)}
+html[data-theme="night"]{--text:#e6edf7;--muted:#9fb0c7;--card:rgba(18,28,48,.55);--card2:rgba(22,34,58,.72);--border:rgba(148,197,255,.28);--edge:rgba(96,165,250,.25);--input:rgba(10,18,34,.65);--input-border:rgba(148,197,255,.3);--accent:#3b82f6;--accent2:#22d3ee;--blob1:#1d4ed8;--blob2:#0e7490;--blob3:#6d28d9;--blob4:#065f46;--base:#070d1a;--shadow:rgba(0,0,0,.45);--sheen:rgba(255,255,255,.16);--secondary:rgba(51,65,85,.75);--secondary-text:#e2e8f0;--table-line:rgba(148,163,184,.22)}
+*{box-sizing:border-box}
+body{margin:0;font-family:"Microsoft YaHei UI","Segoe UI",system-ui,sans-serif;color:var(--text);background:var(--base);min-height:100vh;transition:background .5s var(--spring),color .5s var(--spring)}
+body::before,body::after{content:"";position:fixed;inset:-20%;z-index:-2;pointer-events:none;filter:blur(60px) saturate(1.4)}
+body::before{background:
+ radial-gradient(38% 34% at 12% 8%,var(--blob1) 0%,transparent 70%),
+ radial-gradient(34% 38% at 88% 12%,var(--blob2) 0%,transparent 70%),
+ radial-gradient(40% 36% at 78% 88%,var(--blob3) 0%,transparent 70%),
+ radial-gradient(32% 32% at 8% 92%,var(--blob4) 0%,transparent 70%),
+ linear-gradient(135deg,var(--base),var(--base));opacity:.85;animation:mesh 26s ease-in-out infinite alternate}
+body::after{background:radial-gradient(26% 24% at 50% 40%,var(--blob2) 0%,transparent 70%);opacity:.45;animation:mesh2 20s ease-in-out infinite alternate}
+@keyframes mesh{from{transform:translate3d(-2%,-1%,0) scale(1)}to{transform:translate3d(2%,2%,0) scale(1.07)}}
+@keyframes mesh2{from{transform:translate3d(3%,2%,0)}to{transform:translate3d(-3%,-2%,0)}}
 .layout{display:flex;min-height:100vh}
-nav{width:228px;flex:0 0 228px;padding:22px 16px;background:rgba(255,255,255,.55);backdrop-filter:blur(16px);border-right:1px solid rgba(255,255,255,.8)}
-nav h1{font-size:19px;margin:0 0 4px}nav .sub{color:#64748b;font-size:12px;margin-bottom:20px}
-nav button{display:block;width:100%;text-align:left;border:0;background:transparent;padding:11px 13px;margin:4px 0;border-radius:12px;font-size:14px;cursor:pointer;color:#334155}
-nav button.active{background:#2563EB;color:#fff;font-weight:700;box-shadow:0 8px 20px rgba(37,99,235,.28)}
+nav{width:236px;flex:0 0 236px;padding:22px 16px;background:var(--card);backdrop-filter:blur(22px) saturate(1.6);-webkit-backdrop-filter:blur(22px) saturate(1.6);border-right:1px solid var(--border);box-shadow:inset 0 1px 0 var(--sheen),inset -1px 0 0 var(--edge)}
+nav h1{font-size:19px;margin:0 0 4px}nav .sub{color:var(--muted);font-size:12px;margin-bottom:16px}
+nav button.page-btn{display:block;width:100%;text-align:left;border:1px solid transparent;background:transparent;padding:11px 13px;margin:4px 0;border-radius:14px;font-size:14px;cursor:pointer;color:var(--text);transition:all .45s var(--spring)}
+nav button.page-btn:hover{transform:translateX(3px);background:var(--card2)}
+nav button.page-btn.active{background:linear-gradient(135deg,var(--accent),var(--accent2));color:#fff;font-weight:700;box-shadow:0 10px 24px var(--shadow),inset 0 1px 0 rgba(255,255,255,.55),inset 0 -1px 0 rgba(0,0,0,.12)}
+.theme-row{display:flex;gap:6px;margin:14px 0 6px}
+.theme-row button{flex:1;border:1px solid var(--border);background:var(--card2);color:var(--text);border-radius:11px;padding:7px 2px;font-size:12px;cursor:pointer;transition:all .45s var(--spring);box-shadow:inset 0 1px 0 var(--sheen)}
+.theme-row button:hover{transform:translateY(-2px) scale(1.03)}
+.theme-row button.active{background:linear-gradient(135deg,var(--accent),var(--accent2));color:#fff;font-weight:700}
+.kbd-hint{width:100%;margin-top:10px;border:1px dashed var(--input-border);background:transparent;color:var(--muted);border-radius:11px;padding:8px;font-size:12.5px;cursor:pointer;transition:all .45s var(--spring)}
+.kbd-hint:hover{transform:translateY(-2px);color:var(--text)}
+kbd{border:1px solid var(--input-border);border-bottom-width:2px;border-radius:5px;padding:0 5px;font-family:Consolas,monospace;font-size:11px}
 main{flex:1;padding:24px;max-width:1180px;margin:0 auto;width:100%}
-.page{display:none}.page.active{display:block}
+.page{display:none}.page.active{display:block;animation:pageIn .55s var(--spring)}
+@keyframes pageIn{from{opacity:0;transform:translateY(14px) scale(.995)}to{opacity:1;transform:none}}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px}
-.card{background:rgba(255,255,255,.78);backdrop-filter:blur(16px);border:1px solid rgba(255,255,255,.9);border-radius:18px;padding:18px;box-shadow:0 12px 32px rgba(30,64,175,.08);margin-bottom:16px}
-.card h2{margin:0 0 12px;font-size:17px}.card h3{margin:0 0 10px;font-size:15px}
-button.btn{border:0;border-radius:12px;padding:10px 16px;background:#2563EB;color:#fff;cursor:pointer;font-size:14px;margin:3px}
-button.btn.secondary{background:#e2e8f0;color:#1e293b}button.btn.green{background:#10B981}button.btn.red{background:#ef4444}button.btn:disabled{opacity:.5;cursor:not-allowed}
-input,select,textarea{width:100%;padding:10px;border:1px solid #cbd5e1;border-radius:11px;background:rgba(255,255,255,.9);font:inherit;margin:4px 0 10px}
-label{font-size:13px;color:#475569}.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}.row>*{flex:1}
-.dot{display:inline-block;width:11px;height:11px;border-radius:50%;background:#94a3b8;margin-right:7px}.dot.on{background:#10B981;box-shadow:0 0 0 5px rgba(16,185,129,.18)}.dot.warn{background:#f59e0b}
-#log{height:340px;overflow:auto;background:rgba(15,23,42,.92);color:#dbeafe;border-radius:14px;padding:14px;font-family:Consolas,monospace;font-size:12.5px;white-space:pre-wrap;word-break:break-all}
+.card{position:relative;overflow:hidden;background:var(--card);backdrop-filter:blur(22px) saturate(1.7);-webkit-backdrop-filter:blur(22px) saturate(1.7);border:1px solid var(--border);border-radius:22px;padding:18px;box-shadow:0 16px 40px var(--shadow),inset 0 1px 0 var(--sheen),inset 0 -1px 0 var(--edge),inset 1px 0 0 var(--sheen);margin-bottom:16px;transition:transform .5s var(--spring),box-shadow .5s var(--spring)}
+.card::before{content:"";position:absolute;inset:0 0 auto 0;height:46%;background:linear-gradient(180deg,var(--sheen),transparent);opacity:.55;pointer-events:none;border-radius:22px 22px 60% 60%}
+.card::after{content:"";position:absolute;inset:0;background:linear-gradient(115deg,transparent 30%,var(--sheen) 48%,transparent 62%);opacity:.28;pointer-events:none;transform:translateX(-70%);transition:transform .9s var(--spring)}
+.card:hover{transform:translateY(-2px)}
+.card:hover::after{transform:translateX(70%)}
+.card>*{position:relative;z-index:1}
+.card h2{margin:0 0 12px;font-size:17px}.card h3{margin:14px 0 10px;font-size:15px}
+button.btn{border:1px solid var(--border);border-radius:13px;padding:10px 16px;background:linear-gradient(135deg,var(--accent),var(--accent2));color:#fff;cursor:pointer;font-size:14px;margin:3px;box-shadow:0 8px 20px var(--shadow),inset 0 1px 0 rgba(255,255,255,.55),inset 0 -1px 0 rgba(0,0,0,.14);transition:all .45s var(--spring)}
+button.btn:hover{transform:translateY(-2px) scale(1.03)}button.btn:active{transform:scale(.96)}
+button.btn.secondary{background:var(--secondary);color:var(--secondary-text)}button.btn.green{background:linear-gradient(135deg,#059669,#34d399)}button.btn.red{background:linear-gradient(135deg,#dc2626,#f87171)}button.btn:disabled{opacity:.5;cursor:not-allowed;transform:none}
+input,select,textarea{width:100%;padding:10px;border:1px solid var(--input-border);border-radius:12px;background:var(--input);color:var(--text);font:inherit;margin:4px 0 10px;box-shadow:inset 0 1px 0 var(--sheen);transition:all .4s var(--spring)}
+input:focus,select:focus,textarea:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 4px var(--edge),inset 0 1px 0 var(--sheen);transform:translateY(-1px)}
+label{font-size:13px;color:var(--muted)}.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}.row>*{flex:1}
+.dot{display:inline-block;width:11px;height:11px;border-radius:50%;background:#94a3b8;margin-right:7px}.dot.on{background:#10b981;box-shadow:0 0 0 5px rgba(16,185,129,.18)}.dot.warn{background:#f59e0b}
+#log{height:340px;overflow:auto;background:rgba(8,15,30,.88);color:#dbeafe;border-radius:16px;padding:14px;font-family:Consolas,monospace;font-size:12.5px;white-space:pre-wrap;word-break:break-all;box-shadow:inset 0 1px 0 rgba(255,255,255,.25)}
 .log-err{color:#fca5a5}.log-join{color:#6ee7b7}.log-load{color:#93c5fd}
-#toast{position:fixed;right:22px;bottom:22px;max-width:460px;background:rgba(255,255,255,.92);backdrop-filter:blur(16px);border-radius:16px;padding:15px 18px;box-shadow:0 18px 40px rgba(15,23,42,.18);display:none;z-index:9;white-space:pre-wrap}
-table{width:100%;border-collapse:collapse}td,th{padding:8px;border-bottom:1px solid #e2e8f0;text-align:left;font-size:13.5px}
-.muted{color:#64748b;font-size:13px}.big{font-size:26px;font-weight:800}
+table{width:100%;border-collapse:collapse}td,th{padding:8px;border-bottom:1px solid var(--table-line);text-align:left;font-size:13.5px}
+.muted{color:var(--muted);font-size:13px}.big{font-size:26px;font-weight:800}
 input[type=range]{padding:0}.switch{display:flex;align-items:center;gap:8px}.switch input{width:auto}
+.seg{display:flex;gap:6px;background:var(--input);border:1px solid var(--input-border);border-radius:14px;padding:4px;margin:6px 0 10px}
+.seg button{flex:1;border:0;background:transparent;color:var(--muted);border-radius:10px;padding:8px 4px;font-size:13px;cursor:pointer;transition:all .45s var(--spring)}
+.seg button.active{background:linear-gradient(135deg,var(--accent),var(--accent2));color:#fff;font-weight:700;box-shadow:0 6px 16px var(--shadow),inset 0 1px 0 rgba(255,255,255,.5)}
+.inst-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:12px;margin-bottom:14px}
+.inst-card{border:1px solid var(--border);background:var(--card2);border-radius:16px;padding:14px;box-shadow:inset 0 1px 0 var(--sheen),0 8px 20px var(--shadow);transition:all .45s var(--spring)}
+.inst-card:hover{transform:translateY(-3px) scale(1.015)}
+.inst-card.current{outline:2px solid var(--accent);outline-offset:-2px}
+.inst-card .name{font-weight:800;font-size:15px;word-break:break-all}
+.badge{display:inline-block;font-size:11px;padding:2px 8px;border-radius:99px;background:linear-gradient(135deg,var(--accent),var(--accent2));color:#fff;margin-left:6px;vertical-align:2px}
+/* Toast 栈 */
+#toasts{position:fixed;right:22px;top:22px;z-index:60;display:flex;flex-direction:column;gap:10px;max-width:min(460px,calc(100vw - 44px))}
+.toast{display:flex;gap:10px;align-items:flex-start;background:var(--card2);backdrop-filter:blur(22px) saturate(1.7);-webkit-backdrop-filter:blur(22px) saturate(1.7);border:1px solid var(--border);border-radius:16px;padding:13px 15px;box-shadow:0 18px 40px var(--shadow),inset 0 1px 0 var(--sheen);white-space:pre-wrap;word-break:break-word;font-size:13.5px;animation:toastIn .55s var(--spring)}
+.toast.out{animation:toastOut .4s var(--spring) forwards}
+@keyframes toastIn{from{opacity:0;transform:translateX(60px) scale(.92)}to{opacity:1;transform:none}}
+@keyframes toastOut{to{opacity:0;transform:translateX(60px) scale(.92)}}
+.toast .tdot{flex:0 0 10px;width:10px;height:10px;border-radius:50%;margin-top:4px;background:var(--accent)}
+.toast.ok .tdot{background:#10b981}.toast.err .tdot{background:#ef4444}
+.toast button{flex:0 0 auto;border:0;background:transparent;color:var(--muted);cursor:pointer;font-size:15px;padding:0 2px}
+/* 模态 / 命令面板 */
+.overlay{position:fixed;inset:0;z-index:70;background:rgba(10,18,34,.38);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);display:none;align-items:flex-start;justify-content:center;padding:12vh 16px 16px}
+.overlay.show{display:flex}
+.modal{width:min(440px,100%);background:var(--card2);backdrop-filter:blur(26px) saturate(1.8);-webkit-backdrop-filter:blur(26px) saturate(1.8);border:1px solid var(--border);border-radius:22px;padding:22px;box-shadow:0 28px 64px var(--shadow),inset 0 1px 0 var(--sheen);animation:pop .55s var(--spring)}
+@keyframes pop{from{opacity:0;transform:translateY(24px) scale(.94)}to{opacity:1;transform:none}}
+.modal h3{margin:0 0 10px;font-size:17px}.modal p{color:var(--muted);font-size:14px;white-space:pre-wrap}
+.modal .acts{display:flex;justify-content:flex-end;gap:8px;margin-top:18px}
+#palette{width:min(560px,100%);background:var(--card2);backdrop-filter:blur(26px) saturate(1.8);-webkit-backdrop-filter:blur(26px) saturate(1.8);border:1px solid var(--border);border-radius:22px;padding:14px;box-shadow:0 28px 64px var(--shadow),inset 0 1px 0 var(--sheen);animation:pop .5s var(--spring)}
+#paletteInput{font-size:16px;margin:0 0 10px}
+#paletteList{max-height:46vh;overflow:auto}
+.pal-item{display:flex;justify-content:space-between;gap:12px;padding:11px 13px;border-radius:13px;cursor:pointer;font-size:14px;transition:all .35s var(--spring)}
+.pal-item .hint{color:var(--muted);font-size:12px}
+.pal-item.sel{background:linear-gradient(135deg,var(--accent),var(--accent2));color:#fff;transform:scale(1.015)}
+.pal-item.sel .hint{color:rgba(255,255,255,.85)}
+/* 悬浮任务胶囊 + 日志抽屉 */
+#taskCapsule{position:fixed;right:22px;bottom:22px;z-index:55;display:none;align-items:center;gap:10px;border:1px solid var(--border);background:var(--card2);backdrop-filter:blur(22px) saturate(1.7);-webkit-backdrop-filter:blur(22px) saturate(1.7);color:var(--text);border-radius:99px;padding:8px 16px 8px 9px;cursor:pointer;box-shadow:0 18px 40px var(--shadow),inset 0 1px 0 var(--sheen);font-size:13px;transition:all .5s var(--spring);animation:pop .55s var(--spring)}
+#taskCapsule:hover{transform:translateY(-3px) scale(1.04)}
+#taskCapsule svg{transform:rotate(-90deg)}
+#taskCapsule .ring-bg{stroke:var(--table-line)}#taskCapsule .ring-fg{stroke:var(--accent);transition:stroke-dashoffset .45s var(--spring)}
+#taskCapsule.running .ring-fg{stroke:var(--accent2)}
+#taskDrawer{position:fixed;right:22px;bottom:86px;z-index:54;width:min(520px,calc(100vw - 44px));max-height:62vh;overflow:auto;background:var(--card2);backdrop-filter:blur(26px) saturate(1.8);-webkit-backdrop-filter:blur(26px) saturate(1.8);border:1px solid var(--border);border-radius:22px;padding:16px;box-shadow:0 28px 64px var(--shadow),inset 0 1px 0 var(--sheen);display:none}
+#taskDrawer.show{display:block;animation:pop .55s var(--spring)}
+.task-row{display:flex;justify-content:space-between;gap:10px;padding:8px 4px;border-bottom:1px solid var(--table-line);font-size:13px}
+.task-row .st-run{color:var(--accent2);font-weight:700}.task-row .st-ok{color:#10b981;font-weight:700}.task-row .st-err{color:#ef4444;font-weight:700}
+#drawerLog{height:220px;overflow:auto;background:rgba(8,15,30,.88);color:#dbeafe;border-radius:14px;padding:12px;font-family:Consolas,monospace;font-size:12px;white-space:pre-wrap;word-break:break-all;margin-top:10px}
 @media(max-width:760px){.layout{flex-direction:column}nav{width:auto;flex:none}main{padding:14px}}
+@media(prefers-reduced-motion:reduce){*{animation-duration:.01ms!important;transition-duration:.01ms!important}}
 </style>
 </head>
 <body>
 <div class="layout">
 <nav>
-<h1>UnturnedServerPilot</h1><div class="sub">v2.0.0 本地指挥台 · 仅本机</div>
-<button data-page="overview" class="active">总览与实时控制台</button>
-<button data-page="config">可视化配置中心</button>
-<button data-page="workshop">Workshop 模组管理</button>
-<button data-page="players">玩家与权限管理</button>
-<button data-page="metrics">性能监控与联机诊断</button>
-<button data-page="backup">备份与计划任务</button>
-<p class="muted">控制台指令说明：服务器由 ServerHelper.bat 独立窗口启动，本工具拿不到其标准输入。指令类按钮会明确提示需到服务器窗口输入，不会假装已发送。</p>
+<h1>UnturnedServerPilot</h1><div class="sub">v2.1.0 本地指挥台 · 仅本机</div>
+<button data-page="overview" class="page-btn active">总览与实时控制台</button>
+<button data-page="config" class="page-btn">可视化配置中心</button>
+<button data-page="workshop" class="page-btn">Workshop 模组管理</button>
+<button data-page="players" class="page-btn">玩家与权限管理</button>
+<button data-page="metrics" class="page-btn">性能监控与联机诊断</button>
+<button data-page="backup" class="page-btn">备份与计划任务</button>
+<div class="theme-row" role="group" aria-label="主题">
+<button data-theme-btn="light" onclick="setTheme('light')">亮色通透</button>
+<button data-theme-btn="soft" onclick="setTheme('soft')">护眼柔光</button>
+<button data-theme-btn="night" onclick="setTheme('night')">夜间玻璃</button>
+</div>
+<button class="kbd-hint" onclick="openPalette()">命令面板 <kbd>Ctrl</kbd>+<kbd>K</kbd></button>
+<p class="muted">托管模式下服务器由本工具直接托管，控制台指令直达生效；兼容模式沿用 ServerHelper.bat 独立窗口启动。</p>
 </nav>
 <main>
 <section id="overview" class="page active">
 <div class="grid">
 <div class="card"><h2>服务器状态</h2><div class="big"><span id="dot" class="dot"></span><span id="stateText">读取中</span></div>
 <label>当前实例</label><select id="instanceSel"></select>
+<label>启动模式</label>
+<div class="seg" role="group" aria-label="启动模式">
+<button id="modeManaged" onclick="setLaunchMode('Managed')">托管 Managed</button>
+<button id="modeCompat" onclick="setLaunchMode('Compat')">兼容 Compat</button>
+</div>
 <div id="stateMeta" class="muted"></div>
 <div class="row"><button class="btn green" onclick="act('oneclick')">一键开服</button><button class="btn" onclick="act('start')">启动</button><button class="btn secondary" onclick="act('restart')">重启</button><button class="btn red" onclick="act('stop')">安全关服</button></div>
 <button class="btn secondary" onclick="copyCard()">复制好友入服卡片</button></div>
-<div class="card"><h2>快捷指令</h2><p class="muted">以下指令需在服务器控制台窗口输入，点击只会给出准确指令文本并复制到剪贴板，不会假装发送成功。</p>
+<div class="card"><h2>快捷指令</h2><p class="muted">托管模式下指令直接发送到服务器控制台并生效，结果见右上角提示与右下任务胶囊。</p>
 <button class="btn secondary" onclick="quick('say 欢迎来到服务器')">全服广播 say</button>
 <button class="btn secondary" onclick="quick('save')">立即存档 save</button>
 <button class="btn secondary" onclick="quick('day')">切白天 day</button>
 <button class="btn secondary" onclick="quick('night')">切黑夜 night</button>
 <button class="btn secondary" onclick="quick('shutdown')">安全关服 shutdown</button></div>
 </div>
+<div class="card"><h2>实例管理</h2>
+<div id="instanceCards" class="inst-grid"><p class="muted">加载中…</p></div>
+<div class="grid">
+<div><label>新实例 ID（字母/数字/-/_）</label><input id="newInstId" placeholder="如 pve-2"></div>
+<div><label>模板</label><select id="templateSel"><option value="pve">PvE 合作模板</option><option value="mod">模组服模板</option><option value="pvp">PvP 对战模板</option></select></div>
+<div><label>克隆来源实例</label><select id="sourceSel"></select></div>
+</div>
+<button class="btn green" onclick="instanceOp('create')">新建实例</button>
+<button class="btn" onclick="instanceOp('template')">从模板创建</button>
+<button class="btn secondary" onclick="instanceOp('clone')">克隆来源实例</button>
+<p class="muted">新建/模板/克隆只创建实例目录与配置，不会自动切换或启动；创建后在上方卡片点「切换」。</p></div>
 <div class="card"><h2>实时日志</h2><div id="log">加载中…</div>
-<div class="row"><input id="cmdInput" placeholder="输入游戏指令，如 say 你好（将提示到服务器窗口输入）"><button class="btn" style="flex:0 0 130px" onclick="sendCmd()">发送指令</button></div></div>
+<div class="row"><input id="cmdInput" placeholder="输入游戏指令，如 say 你好（托管模式直接生效）" onkeydown="if(event.key==='Enter')sendCmd()"><button class="btn" style="flex:0 0 130px" onclick="sendCmd()">发送指令</button></div></div>
 </section>
 
 <section id="config" class="page"><div class="card"><h2>可视化配置中心</h2>
@@ -91,7 +188,7 @@ input[type=range]{padding:0}.switch{display:flex;align-items:center;gap:8px}.swi
 <p class="muted">备注保存在实例目录 pilot-workshop-notes.json（工具元数据）；模组 ID 写入游戏的 WorkshopDownloadConfig.json，重启后下载。地图模组还要在配置中心改地图名。</p></div></section>
 
 <section id="players" class="page"><div class="card"><h2>玩家与权限管理</h2>
-<p class="muted">在线玩家从服务器日志解析（尽力而为，日志格式变化时可能漏报）。管理员/白名单/解封写 Server 目录下对应 .dat 名单并备份，重启或控制台命令后生效；踢出/封禁是运行时控制台命令，本工具无法代发，会明确报错并给出指令。</p>
+<p class="muted">在线玩家与上线时长从服务器日志解析（尽力而为，日志格式变化时可能漏报）。管理员/白名单/解封写 Server 目录下对应 .dat 名单并备份；踢出/封禁通过托管控制台指令发送，托管模式下直接生效。</p>
 <div id="playerList">加载中…</div>
 <div class="grid"><div><label>Steam64ID</label><input id="playerId" placeholder="17 位数字"></div>
 <div><label>原因（踢/封）</label><input id="playerReason" placeholder="可选"></div></div>
@@ -105,11 +202,26 @@ input[type=range]{padding:0}.switch{display:flex;align-items:center;gap:8px}.swi
 <div id="lists"></div></div></section>
 
 <section id="metrics" class="page"><div class="grid">
-<div class="card"><h2>性能监控（2 秒采样）</h2><svg id="chart" width="100%" height="160" viewBox="0 0 600 160" preserveAspectRatio="none" style="background:rgba(255,255,255,.6);border-radius:12px"></svg><div id="metricText" class="muted"></div></div>
+<div class="card"><h2>性能监控（2 秒采样）</h2><svg id="chart" width="100%" height="160" viewBox="0 0 600 160" preserveAspectRatio="none" style="background:var(--input);border-radius:12px"></svg><div id="metricText" class="muted"></div></div>
 <div class="card"><h2>联机诊断</h2><div id="diag">加载中…</div><button class="btn secondary" onclick="loadMetrics()">刷新诊断</button></div>
 </div></section>
 
-<section id="backup" class="page"><div class="card"><h2>备份与计划任务</h2>
+<section id="backup" class="page">
+<div class="grid">
+<div class="card"><h2>定时公告</h2>
+<div class="switch"><input type="checkbox" id="annEnabled"><label>启用定时公告</label></div>
+<label>间隔（分钟）</label><input type="number" id="annMinutes" min="1" max="1440" value="30">
+<label>公告内容</label><input id="annText" placeholder="如：欢迎来到服务器，文明游戏">
+<button class="btn green" onclick="announceSave()">保存定时公告</button>
+<p class="muted">按间隔通过托管控制台 say 广播；服务器未运行或非托管模式时不发送。</p></div>
+<div class="card"><h2>倒计时重启</h2>
+<div class="switch"><input type="checkbox" id="rstEnabled"><label>启用定时重启</label></div>
+<label>每天重启时刻</label><input type="time" id="rstTime" value="04:00">
+<div id="rstCountdown" class="muted">未启用</div>
+<button class="btn green" onclick="restartScheduleSave()">保存重启计划</button>
+<p class="muted">到点自动安全关服并重新启动当前实例。</p></div>
+</div>
+<div class="card"><h2>备份与计划任务</h2>
 <button class="btn green" onclick="act('backup')">立即备份</button>
 <div id="backupList"></div>
 <div class="grid"><div><label>每天定时备份 HH:mm</label><input id="schedTime" value="04:00"></div>
@@ -119,55 +231,279 @@ input[type=range]{padding:0}.switch{display:flex;align-items:center;gap:8px}.swi
 <button class="btn secondary" onclick="crashSave()">保存崩溃拉起开关</button>
 <p class="muted">回档会先自动备份当前状态并校验压缩包条目不穿越；请先安全停服。</p></div></section>
 </main></div>
-<div id="toast"></div>
+
+<div id="toasts" aria-live="polite"></div>
+
+<div id="confirmOverlay" class="overlay">
+<div class="modal" role="alertdialog" aria-modal="true" aria-labelledby="confirmTitle">
+<h3 id="confirmTitle">确认</h3><p id="confirmMsg"></p>
+<div class="acts"><button class="btn secondary" id="confirmCancel">取消</button><button class="btn red" id="confirmOk">确认</button></div>
+</div></div>
+
+<div id="paletteOverlay" class="overlay">
+<div id="palette" role="dialog" aria-modal="true" aria-label="命令面板">
+<input id="paletteInput" placeholder="搜索页面或动作…（↑↓ 选择，Enter 执行，Esc 关闭）" autocomplete="off">
+<div id="paletteList"></div>
+</div></div>
+
+<div id="taskDrawer" aria-label="后台任务与日志">
+<div class="row"><strong>后台任务</strong><button class="btn secondary" style="flex:0 0 auto" onclick="clearDoneTasks()">清除已完成</button><button class="btn secondary" style="flex:0 0 auto" onclick="toggleDrawer(false)">关闭</button></div>
+<div id="taskList"><p class="muted">暂无任务</p></div>
+<div id="drawerLog">暂无日志</div>
+</div>
+<button id="taskCapsule" onclick="toggleDrawer()" aria-label="展开后台任务">
+<svg width="36" height="36" viewBox="0 0 36 36"><circle class="ring-bg" cx="18" cy="18" r="15" fill="none" stroke-width="4"/><circle id="ringFg" class="ring-fg" cx="18" cy="18" r="15" fill="none" stroke-width="4" stroke-linecap="round" stroke-dasharray="94.2" stroke-dashoffset="94.2"/></svg>
+<span id="capsuleText">任务</span>
+</button>
+
 <script>
 var token=new URLSearchParams(location.search).get('token')||'';
-function toast(m){var t=document.getElementById('toast');t.textContent=m;t.style.display='block';setTimeout(function(){t.style.display='none'},6000)}
-function api(path,method,body){return fetch(path,{method:method||'GET',headers:{'X-Pilot-Token':token,'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined}).then(function(r){return r.json().then(function(j){if(!r.ok||j.ok===false)throw new Error(j.error||('HTTP '+r.status));return j})})}
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
-document.querySelectorAll('nav button').forEach(function(b){b.onclick=function(){document.querySelectorAll('nav button').forEach(function(x){x.classList.remove('active')});b.classList.add('active');document.querySelectorAll('.page').forEach(function(p){p.classList.remove('active')});document.getElementById(b.dataset.page).classList.add('active');refreshPage(b.dataset.page)}});
+function api(path,method,body){return fetch(path,{method:method||'GET',headers:{'X-Pilot-Token':token,'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined}).then(function(r){return r.json().then(function(j){if(!r.ok||j.ok===false)throw new Error(j.error||('HTTP '+r.status));return j})})}
+
+/* 主题 */
+function setTheme(t){document.documentElement.dataset.theme=t;try{localStorage.setItem('pilot-theme',t)}catch(e){}
+document.querySelectorAll('[data-theme-btn]').forEach(function(b){b.classList.toggle('active',b.dataset.themeBtn===t)})}
+setTheme(document.documentElement.dataset.theme||'light');
+
+/* Toast 栈 */
+function toast(m,type){var box=document.getElementById('toasts');while(box.children.length>=5)box.removeChild(box.firstChild);
+var el=document.createElement('div');el.className='toast '+(type||'');
+el.innerHTML='<span class="tdot"></span><span style="flex:1"></span><button aria-label="关闭">×</button>';
+el.children[1].textContent=m;box.appendChild(el);
+var kill=function(){if(!el.parentNode)return;el.classList.add('out');setTimeout(function(){if(el.parentNode)el.parentNode.removeChild(el)},380)};
+el.children[2].onclick=kill;setTimeout(kill,type==='err'?9000:6000)}
+function toastOk(m){toast(m,'ok')}function toastErr(e){toast(e&&e.message?e.message:String(e),'err')}
+
+/* 自定义确认模态 */
+var confirmResolve=null;
+function confirmModal(title,msg,okText){return new Promise(function(res){confirmResolve=res;
+document.getElementById('confirmTitle').textContent=title;
+document.getElementById('confirmMsg').textContent=msg;
+document.getElementById('confirmOk').textContent=okText||'确认';
+document.getElementById('confirmOverlay').classList.add('show');
+document.getElementById('confirmOk').focus()})}
+function closeConfirm(v){document.getElementById('confirmOverlay').classList.remove('show');
+if(confirmResolve){var r=confirmResolve;confirmResolve=null;r(v)}}
+document.getElementById('confirmOk').onclick=function(){closeConfirm(true)};
+document.getElementById('confirmCancel').onclick=function(){closeConfirm(false)};
+document.getElementById('confirmOverlay').addEventListener('click',function(e){if(e.target===this)closeConfirm(false)});
+
+/* 后台任务胶囊 */
+var tasks=[],taskSeq=0;
+function trackTask(label,promise){var t={id:++taskSeq,label:label,status:'running',progress:8,msg:'执行中…',timer:null};
+tasks.unshift(t);if(tasks.length>20)tasks.length=20;
+t.timer=setInterval(function(){t.progress=Math.min(90,t.progress+(90-t.progress)*0.14);renderTasks()},420);
+renderTasks();
+return promise.then(function(j){clearInterval(t.timer);t.status='ok';t.progress=100;t.msg=(j&&j.message)||'完成';renderTasks();return j},
+function(e){clearInterval(t.timer);t.status='err';t.progress=100;t.msg=e.message||String(e);renderTasks();throw e})}
+function renderTasks(){var cap=document.getElementById('taskCapsule');
+if(!tasks.length){cap.style.display='none';document.getElementById('taskDrawer').classList.remove('show')}
+else{cap.style.display='flex';
+var running=tasks.filter(function(t){return t.status==='running'});
+var cur=running[0]||tasks[0];
+cap.classList.toggle('running',running.length>0);
+document.getElementById('ringFg').style.strokeDashoffset=String(94.2*(1-cur.progress/100));
+document.getElementById('capsuleText').textContent=(running.length?running.length+' 个任务运行中 · ':'')+cur.label+(cur.status==='ok'?' ✓':cur.status==='err'?' ✕':' '+Math.round(cur.progress)+'%')}
+document.getElementById('taskList').innerHTML=tasks.length?tasks.map(function(t){
+var st=t.status==='running'?'<span class="st-run">运行中 '+Math.round(t.progress)+'%</span>':t.status==='ok'?'<span class="st-ok">完成</span>':'<span class="st-err">失败</span>';
+return '<div class="task-row"><span>'+esc(t.label)+'<br><span class="muted">'+esc(t.msg)+'</span></span>'+st+'</div>'}).join(''):'<p class="muted">暂无任务</p>'}
+function toggleDrawer(force){var d=document.getElementById('taskDrawer');
+var show=typeof force==='boolean'?force:!d.classList.contains('show');
+d.classList.toggle('show',show);if(show)loadLogs()}
+function clearDoneTasks(){tasks=tasks.filter(function(t){return t.status==='running'});renderTasks()}
+
+/* 页面切换 */
+function goPage(p){document.querySelectorAll('nav button.page-btn').forEach(function(x){x.classList.toggle('active',x.dataset.page===p)});
+document.querySelectorAll('.page').forEach(function(x){x.classList.toggle('active',x.id===p)});refreshPage(p)}
+document.querySelectorAll('nav button.page-btn').forEach(function(b){b.onclick=function(){goPage(b.dataset.page)}});
 function refreshPage(p){if(p==='config')loadConfig();if(p==='workshop')loadWorkshop();if(p==='players')loadPlayers();if(p==='metrics')loadMetrics();if(p==='backup')loadBackups()}
-var state=null;
-function loadState(){api('/api/state').then(function(j){state=j;var sel=document.getElementById('instanceSel');sel.innerHTML=j.instances.map(function(i){return '<option value="'+esc(i.id)+'"'+(i.id===j.currentInstance?' selected':'')+'>'+esc(i.id)+' · 端口 '+i.port+'/'+(i.port+1)+'</option>'}).join('');
+
+var state=null,scheduleFilled=false,annDirty=false,rstDirty=false;
+['annEnabled','annMinutes','annText'].forEach(function(id){document.getElementById(id).addEventListener('input',function(){annDirty=true})});
+['rstEnabled','rstTime'].forEach(function(id){document.getElementById(id).addEventListener('input',function(){rstDirty=true})});
+function fmtMinutes(m){if(m==null||isNaN(m))return'—';m=Math.round(m);
+if(m<60)return m+' 分钟';var h=Math.floor(m/60);return h+' 小时 '+(m%60)+' 分钟'}
+function updateCountdown(){var el=document.getElementById('rstCountdown');var s=state&&state.schedule;
+if(!s||!s.restartEnabled||!s.restartTime){el.textContent='未启用';return}
+var m=/^(\d{1,2}):(\d{2})$/.exec(String(s.restartTime));
+if(!m){el.textContent='重启计划：'+s.restartTime;return}
+var now=new Date(),next=new Date(now);next.setHours(+m[1],+m[2],0,0);
+if(next<=now)next.setDate(next.getDate()+1);
+var mins=Math.round((next-now)/60000);
+el.textContent='下次重启 '+s.restartTime+'，倒计时约 '+fmtMinutes(mins)}
+function fillSchedule(s){if(!s)return;
+if(!annDirty){document.getElementById('annEnabled').checked=!!s.announceEnabled;
+if(s.announceMinutes!=null)document.getElementById('annMinutes').value=s.announceMinutes;
+if(s.announceText!=null)document.getElementById('annText').value=s.announceText}
+if(!rstDirty){document.getElementById('rstEnabled').checked=!!s.restartEnabled;
+if(s.restartTime&&/^\d{1,2}:\d{2}$/.test(String(s.restartTime)))document.getElementById('rstTime').value=s.restartTime}
+scheduleFilled=true;updateCountdown()}
+function renderInstances(j){var cards=document.getElementById('instanceCards');
+cards.innerHTML=j.instances.length?j.instances.map(function(i){var cur=i.id===j.currentInstance;
+return '<div class="inst-card'+(cur?' current':'')+'"><div class="name">'+esc(i.id)+(cur?'<span class="badge">当前</span>':'')+'</div>'+
+'<div class="muted">端口 '+i.port+'/'+(i.port+1)+'</div>'+
+(cur?'':'<button class="btn secondary" onclick="switchInstance(decodeURIComponent(\''+encodeURIComponent(i.id)+'\'))">切换</button>')+
+'<button class="btn secondary" onclick="cloneFrom(decodeURIComponent(\''+encodeURIComponent(i.id)+'\'))">克隆此实例</button></div>'}).join(''):'<p class="muted">暂无实例</p>';
+var src=document.getElementById('sourceSel'),prev=src.value;
+src.innerHTML=j.instances.map(function(i){return '<option value="'+esc(i.id)+'">'+esc(i.id)+'</option>'}).join('');
+if(prev&&j.instances.some(function(i){return i.id===prev}))src.value=prev}
+function loadState(){api('/api/state').then(function(j){state=j;
+var sel=document.getElementById('instanceSel');
+sel.innerHTML=j.instances.map(function(i){return '<option value="'+esc(i.id)+'"'+(i.id===j.currentInstance?' selected':'')+'>'+esc(i.id)+' · 端口 '+i.port+'/'+(i.port+1)+'</option>'}).join('');
+renderInstances(j);
 document.getElementById('dot').className='dot '+(j.running?'on':'');
 document.getElementById('stateText').textContent=j.running?'运行中':'已停止';
-document.getElementById('stateMeta').textContent='实例 '+j.currentInstance+' · '+(j.internet?'Internet':'LAN+Server Code')+(j.serverCode?' · Server Code: '+j.serverCode:' · Server Code 未解析到');
+var mode=j.launchMode||'Compat';
+document.getElementById('modeManaged').classList.toggle('active',mode==='Managed');
+document.getElementById('modeCompat').classList.toggle('active',mode==='Compat');
+document.getElementById('stateMeta').textContent='实例 '+j.currentInstance+' · '+(mode==='Managed'?'托管模式':'兼容模式')+
+(j.managedHost?' · 托管进程在线':'')+' · '+(j.internet?'Internet':'LAN+Server Code')+
+(j.serverCode?' · Server Code: '+j.serverCode:' · Server Code 未解析到');
 document.getElementById('crashToggle').checked=!!j.autoRestartOnCrash;
-}).catch(function(e){toast(e.message)})}
-document.getElementById('instanceSel').onchange=function(){api('/api/action','POST',{action:'switch',instanceId:this.value}).then(function(j){toast(j.message);loadState();loadLogs()}).catch(function(e){toast(e.message)})};
-function act(a){api('/api/action','POST',{action:a}).then(function(j){toast(j.message);loadState()}).catch(function(e){toast(e.message)})}
-function loadLogs(){api('/api/logs').then(function(j){var el=document.getElementById('log');el.innerHTML=j.lines.map(function(l){var c=/error|exception|failed/i.test(l)?'log-err':(/join|connect/i.test(l)?'log-join':(/loading level/i.test(l)?'log-load':''));return '<span class="'+c+'">'+esc(l)+'</span>'}).join('\n')||'暂无日志（服务器可能还没启动过）';el.scrollTop=el.scrollHeight}).catch(function(e){})}
-function quick(cmd){api('/api/action','POST',{action:'command',command:cmd}).then(function(j){toast(j.message)}).catch(function(e){if(navigator.clipboard)navigator.clipboard.writeText(cmd);toast(e.message+'\n指令已复制：'+cmd)})}
-function sendCmd(){var v=document.getElementById('cmdInput').value.trim();if(v)quick(v)}
-function copyCard(){api('/api/joincard').then(function(j){if(navigator.clipboard)navigator.clipboard.writeText(j.text);toast('好友入服卡片已复制：\n'+j.text)}).catch(function(e){toast(e.message)})}
+fillSchedule(j.schedule);
+}).catch(function(e){toastErr(e)})}
+function switchInstance(id){trackTask('切换实例 '+id,api('/api/action','POST',{action:'switch',instanceId:id}))
+.then(function(j){toastOk(j.message);loadState();loadLogs()}).catch(toastErr)}
+document.getElementById('instanceSel').onchange=function(){switchInstance(this.value)};
+function setLaunchMode(mode){if(state&&(state.launchMode||'Compat')===mode)return;
+var run=function(){trackTask('切换启动模式 '+mode,api('/api/action','POST',{action:'launchMode',mode:mode}))
+.then(function(j){toastOk(j.message||('已切换为 '+(mode==='Managed'?'托管':'兼容')+'模式'));loadState()}).catch(toastErr)};
+if(state&&state.running)confirmModal('切换启动模式','服务器正在运行，切换启动模式通常需重启服务器后生效。确认切换为 '+(mode==='Managed'?'托管 Managed':'兼容 Compat')+'？','确认切换').then(function(ok){if(ok)run()});
+else run()}
+function instanceOp(op){var id=document.getElementById('newInstId').value.trim();
+if(!/^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/.test(id)){toast('实例 ID 需为 1-32 位字母/数字/-/_，且以字母或数字开头','err');return}
+var body={op:op,id:id};
+if(op==='template')body.template=document.getElementById('templateSel').value;
+if(op==='clone')body.sourceId=document.getElementById('sourceSel').value;
+var label=op==='create'?'新建实例 '+id:op==='template'?'模板创建 '+id:'克隆实例 '+id;
+trackTask(label,api('/api/instances','POST',body))
+.then(function(j){toastOk(j.message||label+' 完成');document.getElementById('newInstId').value='';loadState()}).catch(toastErr)}
+function cloneFrom(id){document.getElementById('sourceSel').value=id;
+var inp=document.getElementById('newInstId');inp.value=id+'-copy';inp.focus();inp.select();
+toast('已选克隆来源 '+id+'，确认新 ID 后点「克隆来源实例」')}
+var actLabels={oneclick:'一键开服',start:'启动服务器',restart:'重启服务器',stop:'安全关服',backup:'立即备份'};
+function act(a){var run=function(){trackTask(actLabels[a]||a,api('/api/action','POST',{action:a}))
+.then(function(j){toastOk(j.message);loadState();if(a==='backup')loadBackups()}).catch(toastErr)};
+if(a==='stop')confirmModal('安全关服','确认安全关闭当前服务器？在线玩家将被断开。','确认关服').then(function(ok){if(ok)run()});
+else if(a==='restart')confirmModal('重启服务器','确认重启当前服务器？在线玩家将被断开。','确认重启').then(function(ok){if(ok)run()});
+else run()}
+function loadLogs(){api('/api/logs').then(function(j){var el=document.getElementById('log');
+el.innerHTML=j.lines.map(function(l){var c=/error|exception|failed/i.test(l)?'log-err':(/join|connect/i.test(l)?'log-join':(/loading level/i.test(l)?'log-load':''));return '<span class="'+c+'">'+esc(l)+'</span>'}).join('\n')||'暂无日志（服务器可能还没启动过）';
+el.scrollTop=el.scrollHeight;
+var d=document.getElementById('drawerLog');d.textContent=j.lines.slice(-80).join('\n')||'暂无日志';d.scrollTop=d.scrollHeight}).catch(function(e){})}
+function quick(cmd){trackTask('指令 '+cmd,api('/api/action','POST',{action:'command',command:cmd}))
+.then(function(j){toastOk(j.message||('指令已发送：'+cmd));loadLogs()})
+.catch(function(e){if(navigator.clipboard)navigator.clipboard.writeText(cmd);toastErr(new Error(e.message+'\n指令已复制：'+cmd))})}
+function sendCmd(){var v=document.getElementById('cmdInput').value.trim();if(v){quick(v);document.getElementById('cmdInput').value=''}}
+function copyCard(){api('/api/joincard').then(function(j){if(navigator.clipboard)navigator.clipboard.writeText(j.text);toastOk('好友入服卡片已复制：\n'+j.text)}).catch(toastErr)}
 function loadConfig(){api('/api/config').then(function(j){var c=j.commands;document.getElementById('cfgName').value=c.Name||'';var maps=['PEI','Washington','Yukon','Russia','Germany'];if(maps.indexOf(c.Map)>=0){document.getElementById('cfgMap').value=c.Map;document.getElementById('cfgMapCustom').value=''}else{document.getElementById('cfgMapCustom').value=c.Map||''}
 document.getElementById('cfgMax').value=c.MaxPlayers||24;document.getElementById('cfgMaxVal').textContent=c.MaxPlayers||24;document.getElementById('cfgMode').value=c.Mode||'Normal';document.getElementById('cfgPort').value=c.Port||27015;document.getElementById('cfgPersp').value=c.Perspective||'Both';document.getElementById('cfgPvE').checked=!!c.PvE;document.getElementById('cfgCheats').checked=!!c.Cheats;document.getElementById('cfgOwner').value=c.Owner||'';document.getElementById('cfgCycle').value=c.Cycle||3600;
 document.getElementById('cfgLoot').value=j.gameplay.loot==null?'':j.gameplay.loot;document.getElementById('cfgLoot').disabled=j.gameplay.loot==null;document.getElementById('cfgZombie').value=j.gameplay.zombie==null?'':j.gameplay.zombie;document.getElementById('cfgZombie').disabled=j.gameplay.zombie==null;
-document.getElementById('configNote').textContent=j.note}).catch(function(e){toast(e.message)})}
+document.getElementById('configNote').textContent=j.note}).catch(toastErr)}
 document.getElementById('cfgMax').oninput=function(){document.getElementById('cfgMaxVal').textContent=this.value};
 function saveConfig(){var body={name:cfgName.value,map:cfgMapCustom.value.trim()||cfgMap.value,maxPlayers:+cfgMax.value,mode:cfgMode.value,port:+cfgPort.value,perspective:cfgPersp.value,pve:cfgPvE.checked,cheats:cfgCheats.checked,password:cfgPassword.value,gslt:cfgGslt.value,owner:cfgOwner.value,cycle:+cfgCycle.value,loot:cfgLoot.disabled?null:+cfgLoot.value,zombie:cfgZombie.disabled?null:+cfgZombie.value};
-api('/api/config','POST',body).then(function(j){toast(j.message);cfgPassword.value='';cfgGslt.value='';loadState()}).catch(function(e){toast(e.message)})}
-function loadWorkshop(){api('/api/workshop').then(function(j){document.getElementById('wsList').innerHTML=j.items.length?'<table><tr><th>ID</th><th>备注</th><th></th></tr>'+j.items.map(function(i){return '<tr><td>'+esc(i.id)+'</td><td><input value="'+esc(i.note||'')+'" onchange="wsNote(\''+i.id+'\',this.value)"></td><td><button class="btn secondary" onclick="wsRemove(\''+i.id+'\')">删除</button></td></tr>'}).join('')+'</table>':'<p class="muted">暂无模组</p>'}).catch(function(e){toast(e.message)})}
-function wsAdd(){api('/api/workshop','POST',{op:'add',text:wsInput.value}).then(function(j){toast(j.message);wsInput.value='';loadWorkshop()}).catch(function(e){toast(e.message)})}
-function wsRemove(id){api('/api/workshop','POST',{op:'remove',id:id}).then(function(j){toast(j.message);loadWorkshop()}).catch(function(e){toast(e.message)})}
-function wsNote(id,note){api('/api/workshop','POST',{op:'note',id:id,note:note}).then(function(j){toast(j.message)}).catch(function(e){toast(e.message)})}
-function wsExport(){api('/api/workshop').then(function(j){wsCode.value=j.collectionCode;toast('合集码已生成')}).catch(function(e){toast(e.message)})}
-function wsImport(){api('/api/workshop','POST',{op:'import',code:wsCode.value}).then(function(j){toast(j.message);loadWorkshop()}).catch(function(e){toast(e.message)})}
-function loadPlayers(){api('/api/players').then(function(j){document.getElementById('playerList').innerHTML=j.online.length?'<table><tr><th>玩家</th><th>Steam64ID</th><th></th></tr>'+j.online.map(function(p){return '<tr><td>'+esc(p.name)+'</td><td>'+esc(p.id)+'</td><td><button class="btn secondary" onclick="playerId.value=\''+p.id+'\'">选中</button></td></tr>'}).join('')+'</table>':'<p class="muted">日志中未解析到在线玩家</p>';
-document.getElementById('lists').innerHTML='<p class="muted">管理员：'+esc(j.admins.join(', ')||'无')+'<br>白名单：'+esc(j.whitelist.join(', ')||'无')+'<br>封禁名单：'+esc(j.bans.join(', ')||'无')+'</p>'}).catch(function(e){toast(e.message)})}
-function playerAct(op){api('/api/players','POST',{op:op,id:playerId.value.trim(),reason:playerReason.value.trim()}).then(function(j){toast(j.message);loadPlayers()}).catch(function(e){toast(e.message)})}
+trackTask('保存配置',api('/api/config','POST',body)).then(function(j){toastOk(j.message);cfgPassword.value='';cfgGslt.value='';loadState()}).catch(toastErr)}
+function loadWorkshop(){api('/api/workshop').then(function(j){document.getElementById('wsList').innerHTML=j.items.length?'<table><tr><th>ID</th><th>备注</th><th></th></tr>'+j.items.map(function(i){return '<tr><td>'+esc(i.id)+'</td><td><input value="'+esc(i.note||'')+'" onchange="wsNote(\''+i.id+'\',this.value)"></td><td><button class="btn secondary" onclick="wsRemove(\''+i.id+'\')">删除</button></td></tr>'}).join('')+'</table>':'<p class="muted">暂无模组</p>'}).catch(toastErr)}
+function wsAdd(){trackTask('添加模组',api('/api/workshop','POST',{op:'add',text:wsInput.value})).then(function(j){toastOk(j.message);wsInput.value='';loadWorkshop()}).catch(toastErr)}
+function wsRemove(id){api('/api/workshop','POST',{op:'remove',id:id}).then(function(j){toastOk(j.message);loadWorkshop()}).catch(toastErr)}
+function wsNote(id,note){api('/api/workshop','POST',{op:'note',id:id,note:note}).then(function(j){toastOk(j.message)}).catch(toastErr)}
+function wsExport(){api('/api/workshop').then(function(j){wsCode.value=j.collectionCode;toastOk('合集码已生成')}).catch(toastErr)}
+function wsImport(){trackTask('导入合集码',api('/api/workshop','POST',{op:'import',code:wsCode.value})).then(function(j){toastOk(j.message);loadWorkshop()}).catch(toastErr)}
+function loadPlayers(){api('/api/players').then(function(j){document.getElementById('playerList').innerHTML=j.online.length?'<table><tr><th>玩家</th><th>Steam64ID</th><th>上线时长</th><th></th></tr>'+j.online.map(function(p){return '<tr><td>'+esc(p.name)+'</td><td>'+esc(p.id)+'</td><td>'+fmtMinutes(p.onlineMinutes)+'</td><td><button class="btn secondary" onclick="playerId.value=\''+p.id+'\'">选中</button></td></tr>'}).join('')+'</table>':'<p class="muted">日志中未解析到在线玩家</p>';
+document.getElementById('lists').innerHTML='<p class="muted">管理员：'+esc(j.admins.join(', ')||'无')+'<br>白名单：'+esc(j.whitelist.join(', ')||'无')+'<br>封禁名单：'+esc(j.bans.join(', ')||'无')+'</p>'}).catch(toastErr)}
+function playerAct(op){var run=function(){trackTask('玩家操作 '+op,api('/api/players','POST',{op:op,id:playerId.value.trim(),reason:playerReason.value.trim()}))
+.then(function(j){toastOk(j.message);loadPlayers()}).catch(toastErr)};
+if(op==='ban'||op==='kick')confirmModal(op==='ban'?'封禁玩家':'踢出玩家','确认对 '+(playerId.value.trim()||'（未填 ID）')+' 执行'+(op==='ban'?'封禁':'踢出')+'？',op==='ban'?'确认封禁':'确认踢出').then(function(ok){if(ok)run()});
+else run()}
 var hist=[];
 function loadMetrics(){api('/api/metrics').then(function(j){hist.push(j);if(hist.length>60)hist.shift();
 function line(key,max,color){if(hist.length<2)return '';var pts=hist.map(function(h,i){return (i/(59)*600)+','+(155-Math.min(1,(h[key]||0)/max)*145)}).join(' ');return '<polyline fill="none" stroke="'+color+'" stroke-width="2.5" points="'+pts+'"/>'}
 document.getElementById('chart').innerHTML=line('cpu',100,'#2563EB')+line('memMB',4096,'#10B981');
 document.getElementById('metricText').textContent=j.running?('CPU 约 '+j.cpu+'%（蓝）· 内存 '+j.memMB+' MB（绿）· 磁盘可用 '+j.diskFreeGB+' GB · 已运行 '+j.uptimeMin+' 分钟'):'服务器未运行';
 document.getElementById('diag').innerHTML=j.diag.map(function(d){return '<p><span class="dot '+(d.ok?'on':'warn')+'"></span>'+esc(d.name)+'：'+esc(d.detail)+'</p>'}).join('')}).catch(function(e){})}
-function loadBackups(){api('/api/backups').then(function(j){document.getElementById('backupList').innerHTML=j.items.length?'<table><tr><th>备份</th><th>时间</th><th>大小</th><th></th></tr>'+j.items.map(function(b){return '<tr><td>'+esc(b.name)+'</td><td>'+esc(b.time)+'</td><td>'+b.sizeMB+' MB</td><td><button class="btn secondary" onclick="restoreBk(\''+esc(b.name)+'\')">回档</button></td></tr>'}).join('')+'</table>':'<p class="muted">暂无备份</p>'}).catch(function(e){toast(e.message)})}
-function restoreBk(name){if(!confirm('回档会覆盖当前存档/配置（会先自动备份），确认？'))return;api('/api/action','POST',{action:'restore',name:name}).then(function(j){toast(j.message);loadBackups()}).catch(function(e){toast(e.message)})}
-function schedule(){api('/api/action','POST',{action:'schedule',time:schedTime.value}).then(function(j){toast(j.message)}).catch(function(e){toast(e.message)})}
-function scheduleDelete(){api('/api/action','POST',{action:'scheduleDelete'}).then(function(j){toast(j.message)}).catch(function(e){toast(e.message)})}
-function crashSave(){api('/api/action','POST',{action:'crashToggle',enabled:crashToggle.checked}).then(function(j){toast(j.message);loadState()}).catch(function(e){toast(e.message)})}
-loadState();loadLogs();setInterval(loadState,5000);setInterval(loadLogs,3000);setInterval(function(){if(document.getElementById('metrics').classList.contains('active'))loadMetrics()},2000);
+function loadBackups(){api('/api/backups').then(function(j){document.getElementById('backupList').innerHTML=j.items.length?'<table><tr><th>备份</th><th>时间</th><th>大小</th><th></th></tr>'+j.items.map(function(b){return '<tr><td>'+esc(b.name)+'</td><td>'+esc(b.time)+'</td><td>'+b.sizeMB+' MB</td><td><button class="btn secondary" onclick="restoreBk(\''+esc(b.name)+'\')">回档</button></td></tr>'}).join('')+'</table>':'<p class="muted">暂无备份</p>'}).catch(toastErr)}
+function restoreBk(name){confirmModal('回档确认','回档「'+name+'」会覆盖当前存档/配置（会先自动备份当前状态），确认？','确认回档').then(function(ok){if(!ok)return;
+trackTask('回档 '+name,api('/api/action','POST',{action:'restore',name:name}))
+.then(function(j){toastOk(j.message);loadBackups();loadState()}).catch(toastErr)})}
+function schedule(){trackTask('创建定时备份',api('/api/action','POST',{action:'schedule',time:schedTime.value})).then(function(j){toastOk(j.message)}).catch(toastErr)}
+function scheduleDelete(){api('/api/action','POST',{action:'scheduleDelete'}).then(function(j){toastOk(j.message)}).catch(toastErr)}
+function crashSave(){api('/api/action','POST',{action:'crashToggle',enabled:crashToggle.checked}).then(function(j){toastOk(j.message);loadState()}).catch(toastErr)}
+function announceSave(){var mins=+document.getElementById('annMinutes').value;
+if(!(mins>=1&&mins<=1440)){toast('公告间隔需为 1-1440 分钟','err');return}
+trackTask('保存定时公告',api('/api/action','POST',{action:'announceSave',enabled:document.getElementById('annEnabled').checked,minutes:mins,text:document.getElementById('annText').value}))
+.then(function(j){toastOk(j.message||'定时公告已保存');annDirty=false;loadState()}).catch(toastErr)}
+function restartScheduleSave(){var time=document.getElementById('rstTime').value;
+if(!/^\d{1,2}:\d{2}$/.test(time)){toast('请选择重启时刻','err');return}
+trackTask('保存重启计划',api('/api/action','POST',{action:'restartSchedule',enabled:document.getElementById('rstEnabled').checked,time:time}))
+.then(function(j){toastOk(j.message||'重启计划已保存');rstDirty=false;loadState()}).catch(toastErr)}
+
+/* Ctrl+K 命令面板（模糊搜索） */
+var paletteItems=[
+{title:'总览与实时控制台',hint:'页面',kw:'overview zonglan kongzhitai rizhi',run:function(){goPage('overview')}},
+{title:'可视化配置中心',hint:'页面',kw:'config peizhi fuming ditu',run:function(){goPage('config')}},
+{title:'Workshop 模组管理',hint:'页面',kw:'workshop mozu mod',run:function(){goPage('workshop')}},
+{title:'玩家与权限管理',hint:'页面',kw:'players wanjia quanxian admin',run:function(){goPage('players')}},
+{title:'性能监控与联机诊断',hint:'页面',kw:'metrics xingneng zhenduan cpu',run:function(){goPage('metrics')}},
+{title:'备份与计划任务',hint:'页面',kw:'backup beifen jihua',run:function(){goPage('backup')}},
+{title:'一键开服',hint:'动作',kw:'oneclick kaifu start',run:function(){act('oneclick')}},
+{title:'启动服务器',hint:'动作',kw:'start qidong',run:function(){act('start')}},
+{title:'重启服务器',hint:'动作',kw:'restart chongqi',run:function(){act('restart')}},
+{title:'安全关服',hint:'动作',kw:'stop guanfu shutdown',run:function(){act('stop')}},
+{title:'立即备份',hint:'动作',kw:'backup beifen',run:function(){act('backup')}},
+{title:'复制好友入服卡片',hint:'动作',kw:'copy joincard rufu haoyou',run:function(){copyCard()}},
+{title:'切换托管模式 Managed',hint:'启动模式',kw:'managed tuoguan',run:function(){setLaunchMode('Managed')}},
+{title:'切换兼容模式 Compat',hint:'启动模式',kw:'compat jianrong',run:function(){setLaunchMode('Compat')}},
+{title:'新建 / 模板 / 克隆实例',hint:'实例',kw:'instance shili clone template kelong',run:function(){goPage('overview');document.getElementById('newInstId').focus()}},
+{title:'定时公告设置',hint:'计划',kw:'announce gonggao say',run:function(){goPage('backup');document.getElementById('annText').focus()}},
+{title:'倒计时重启设置',hint:'计划',kw:'restart schedule daojishi',run:function(){goPage('backup');document.getElementById('rstTime').focus()}},
+{title:'指令：全服广播 say',hint:'指令',kw:'say guangbo',run:function(){quick('say 欢迎来到服务器')}},
+{title:'指令：立即存档 save',hint:'指令',kw:'save cundang',run:function(){quick('save')}},
+{title:'指令：切白天 day',hint:'指令',kw:'day baitian',run:function(){quick('day')}},
+{title:'指令：切黑夜 night',hint:'指令',kw:'night heiye',run:function(){quick('night')}},
+{title:'主题：亮色通透',hint:'主题',kw:'theme light liangse',run:function(){setTheme('light')}},
+{title:'主题：护眼柔光',hint:'主题',kw:'theme soft huyan',run:function(){setTheme('soft')}},
+{title:'主题：夜间玻璃',hint:'主题',kw:'theme night yejian dark',run:function(){setTheme('night')}},
+{title:'展开后台任务与日志',hint:'任务',kw:'tasks renwu rizhi drawer',run:function(){if(!tasks.length)toast('暂无后台任务，执行开服/指令后这里会出现');toggleDrawer(true)}}
+];
+function fuzzyScore(q,text){q=q.toLowerCase().replace(/\s+/g,'');text=text.toLowerCase();
+if(!q)return 1;var idx=text.indexOf(q);if(idx>=0)return 100-idx;
+var ti=0,score=0,last=-2;
+for(var i=0;i<q.length;i++){var found=-1;
+for(var j=ti;j<text.length;j++){if(text[j]===q[i]){found=j;break}}
+if(found<0)return -1;score+=found===last+1?3:1;last=found;ti=found+1}
+return score}
+var palSel=0,palFiltered=[];
+function renderPalette(){var q=document.getElementById('paletteInput').value;
+palFiltered=paletteItems.map(function(it){return{it:it,s:fuzzyScore(q,it.title+' '+it.hint+' '+it.kw)}})
+.filter(function(x){return x.s>=0}).sort(function(a,b){return b.s-a.s}).map(function(x){return x.it});
+if(palSel>=palFiltered.length)palSel=Math.max(0,palFiltered.length-1);
+document.getElementById('paletteList').innerHTML=palFiltered.length?palFiltered.map(function(it,i){
+return '<div class="pal-item'+(i===palSel?' sel':'')+'" data-i="'+i+'"><span>'+esc(it.title)+'</span><span class="hint">'+esc(it.hint)+'</span></div>'}).join('')
+:'<p class="muted" style="padding:10px">无匹配项</p>';
+document.querySelectorAll('.pal-item').forEach(function(el){
+el.onclick=function(){runPalette(+el.dataset.i)};
+el.onmousemove=function(){if(palSel!==+el.dataset.i){palSel=+el.dataset.i;renderPalette()}}})}
+function openPalette(){document.getElementById('paletteOverlay').classList.add('show');
+var inp=document.getElementById('paletteInput');inp.value='';palSel=0;renderPalette();inp.focus()}
+function closePalette(){document.getElementById('paletteOverlay').classList.remove('show')}
+function runPalette(i){var it=palFiltered[i];if(!it)return;closePalette();it.run()}
+document.getElementById('paletteInput').addEventListener('input',function(){palSel=0;renderPalette()});
+document.getElementById('paletteOverlay').addEventListener('click',function(e){if(e.target===this)closePalette()});
+document.addEventListener('keydown',function(e){
+if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();
+document.getElementById('paletteOverlay').classList.contains('show')?closePalette():openPalette();return}
+if(document.getElementById('paletteOverlay').classList.contains('show')){
+if(e.key==='Escape')closePalette();
+else if(e.key==='ArrowDown'){e.preventDefault();palSel=Math.min(palFiltered.length-1,palSel+1);renderPalette()}
+else if(e.key==='ArrowUp'){e.preventDefault();palSel=Math.max(0,palSel-1);renderPalette()}
+else if(e.key==='Enter'){e.preventDefault();runPalette(palSel)}return}
+if(e.key==='Escape'){closeConfirm(false);toggleDrawer(false)}});
+
+loadState();loadLogs();setInterval(loadState,5000);setInterval(loadLogs,3000);
+setInterval(updateCountdown,30000);
+setInterval(function(){if(document.getElementById('metrics').classList.contains('active'))loadMetrics()},2000);
+setInterval(function(){if(document.getElementById('players').classList.contains('active'))loadPlayers()},15000);
 </script>
 </body>
 </html>

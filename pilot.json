@@ -1,5 +1,5 @@
 {
-  "version": "2.0.0",
+  "version": "2.1.0",
   "u3dsPath": "",
   "currentInstance": "MyServer",
   "downloadSource": "Official",
@@ -14,5 +14,13 @@
       "internet": false,
       "difficultyNote": "Normal"
     }
-  ]
+  ],
+  "launchMode": "Managed",
+  "schedule": {
+    "announceEnabled": false,
+    "announceMinutes": 30,
+    "announceText": "服务器运行中,祝游戏愉快",
+    "restartEnabled": false,
+    "restartTime": "05:00"
+  }
 }

@@ -54,7 +54,7 @@ namespace UnturnedServerPilot
         {
             SuspendLayout();
             rootDir = AppDomain.CurrentDomain.BaseDirectory;
-            Text = "UnturnedServerPilot v2.0.0 - 现代开服指挥台";
+            Text = "UnturnedServerPilot v2.1.0 - 现代开服指挥台";
             Width = 860;
             Height = 620;
             MinimumSize = new Size(720, 520);

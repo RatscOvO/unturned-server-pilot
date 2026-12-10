@@ -1,5 +1,5 @@
 ﻿<#
-UnturnedServerPilot v2.0.0 - Unturned 专用服务器一键开服工具
+UnturnedServerPilot v2.1.0 - Unturned 专用服务器一键开服工具
 PowerShell 5.1 (Windows 10/11 自带), 零依赖.
 用法: 双击 一键开服.bat / 管理面板.bat; 或 powershell -File pilot.ps1 -Action Menu
 说明: 本工具不分发游戏本体; 服务器文件由 SteamCMD 从 Steam 官方 CDN 下载 (AppID 1110390).
@@ -116,6 +116,8 @@ function Get-DefaultConfig {
         mirrors = @()                # 合法公开文件的可配置镜像列表(默认空); 例: https://ghproxy.example/ 前缀类镜像自行添加
         backupKeep = 5
         autoRestartOnCrash = $false
+        launchMode = 'Managed'  # Managed=托管直启 Unturned.exe 接管 stdin/out(Web 指令真生效);Compat=ServerHelper.bat 独立窗口兜底
+        schedule = [ordered]@{ announceEnabled = $false; announceMinutes = 30; announceText = '服务器运行中,祝游戏愉快'; restartEnabled = $false; restartTime = '05:00' }
         instances = @(
             [ordered]@{ id = 'MyServer'; port = 27015; internet = $false; difficultyNote = 'Normal' }
         )
@@ -138,10 +140,12 @@ function Assert-ConfigValid {
     # pilot.json 逐项校验:类型/实例 id/端口不合法直接拒绝加载并提示修正(S1)
     param($Cfg)
     $problems = @()
-    foreach ($key in @('version', 'u3dsPath', 'currentInstance', 'downloadSource')) {
+    foreach ($key in @('version', 'u3dsPath', 'currentInstance', 'downloadSource', 'launchMode')) {
         if ($Cfg.$key -isnot [string]) { $problems += "$key 必须是字符串" }
     }
     if (@('Official', 'Auto', 'Manual') -notcontains $Cfg.downloadSource) { $problems += "downloadSource 只能是 Official/Auto/Manual" }
+    if (@('Managed', 'Compat') -notcontains $Cfg.launchMode) { $problems += "launchMode 只能是 Managed/Compat" }
+    if ($null -eq $Cfg.schedule -or $Cfg.schedule -isnot [pscustomobject]) { $problems += 'schedule 必须是对象' }
     foreach ($key in @('allowMirrors', 'autoRestartOnCrash')) {
         if ($Cfg.$key -isnot [bool]) { $problems += "$key 必须是布尔值(true/false)" }
     }
@@ -223,6 +227,12 @@ function Normalize-Config {
     if ($Cfg.allowMirrors -eq $false -and $Cfg.downloadSource -is [string] -and $Cfg.downloadSource -ne 'Official') {
         Write-Warn2 '镜像未开启(allowMirrors=false),下载源已强制为 Official 官方源'
         $Cfg.downloadSource = 'Official'; $changed = $true
+    }
+    if ($Cfg.schedule -is [pscustomobject]) {
+        $schedDefaults = @{ announceEnabled = $false; announceMinutes = 30; announceText = '服务器运行中,祝游戏愉快'; restartEnabled = $false; restartTime = '05:00' }
+        foreach ($sk in $schedDefaults.Keys) {
+            if ($Cfg.schedule.PSObject.Properties.Name -notcontains $sk) { $Cfg.schedule | Add-Member -NotePropertyName $sk -NotePropertyValue $schedDefaults[$sk] -Force; $changed = $true }
+        }
     }
     if ($Cfg.version -is [string] -and $Cfg.version -ne $script:Version) { $Cfg.version = $script:Version; $changed = $true }
     return $changed
@@ -857,6 +867,143 @@ function Invoke-ConfigWizard {
 }
 
 # ---------------- 启动 / 停止 / 重启 ----------------
+# ---------------- 托管启动模式 (v2.1.0) ----------------
+# 独立宿主进程(ManagedHost)用 ProcessStartInfo 直启 Unturned.exe 并重定向
+# StandardInput/Output/Error,异步读输出写环形缓冲日志;Web/CLI 经命令队列文件
+# 把指令交给宿主写入 stdin,宿主回 ack。Compat 模式仍走 ServerHelper.bat。
+function Get-HostPidPath { param([string]$Id) return (Join-Path (Get-RunDir) ($Id + '.host.json')) }
+function Get-CommandQueueDir { param([string]$Id) $d = Join-Path (Get-RunDir) ('commands-' + $Id); if (-not (Test-Path -LiteralPath $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }; return $d }
+function Get-ConsoleLogPath { param([string]$Id) return (Join-Path (Get-RunDir) ($Id + '.console.log')) }
+function Test-ManagedHostAlive {
+    param([string]$Id)
+    $path = Get-HostPidPath $Id
+    if (-not (Test-Path -LiteralPath $path)) { return $false }
+    try {
+        $rec = Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json
+        $proc = Get-Process -Id ([int]$rec.pid) -ErrorAction Stop
+        if ($proc.ProcessName -notmatch 'powershell') { return $false }
+        if ($rec.startTime -and [math]::Abs(($proc.StartTime - [datetime]::Parse([string]$rec.startTime)).TotalSeconds) -gt 5) { return $false }
+        $hb = Join-Path (Get-RunDir) ($Id + '.host.heartbeat')
+        if (Test-Path -LiteralPath $hb) { return (((Get-Date) - (Get-Item -LiteralPath $hb).LastWriteTime).TotalSeconds -lt 10) }
+        return $true
+    } catch { return $false }
+}
+function Send-ManagedCommand {
+    # 经队列把一行指令交给托管宿主写入服务器 stdin,等 ack;宿主不在则抛错(绝不假装)
+    param([string]$Id, [string]$Command, [int]$TimeoutSec = 5)
+    $cmd = $Command.Trim()
+    if (-not $cmd -or $cmd.Length -gt 300 -or $cmd -match '[\r\n]') { throw '指令不合法(单行,<=300字)' }
+    if (-not (Test-ManagedHostAlive $Id)) { throw "托管宿主未运行(服务器可能是 Compat 模式启动或未启动),无法代发指令。请以托管模式启动服务器,或切到服务器窗口输入: $cmd" }
+    $queue = Get-CommandQueueDir $Id
+    $name = [guid]::NewGuid().ToString('N')
+    $tmp = Join-Path $queue ($name + '.tmp')
+    [System.IO.File]::WriteAllText($tmp, $cmd, (New-Object System.Text.UTF8Encoding($false)))
+    Move-Item -LiteralPath $tmp -Destination (Join-Path $queue ($name + '.cmd')) -Force
+    $ack = Join-Path $queue ($name + '.ack')
+    for ($i = 0; $i -lt ($TimeoutSec * 10); $i++) {
+        if (Test-Path -LiteralPath $ack) {
+            $result = (Get-Content -LiteralPath $ack -Raw -Encoding UTF8).Trim()
+            Remove-Item -LiteralPath $ack -Force -ErrorAction SilentlyContinue
+            if ($result -eq 'ok') { Write-PilotLog "Managed command sent to $Id : $($cmd.Split(' ')[0])"; return $true }
+            throw "托管宿主发送失败: $result"
+        }
+        Start-Sleep -Milliseconds 100
+    }
+    Remove-Item -LiteralPath (Join-Path $queue ($name + '.cmd')) -Force -ErrorAction SilentlyContinue
+    throw '托管宿主 5 秒内未确认指令,已撤回队列文件,请看 logs 与 run 控制台日志'
+}
+function Invoke-ManagedHost {
+    param($Cfg)
+    $inst = Get-CurrentInstance $Cfg
+    $u3ds = Get-U3dsPath $Cfg
+    $exe = Join-Path $u3ds 'Unturned.exe'
+    if (-not (Test-Path -LiteralPath $exe)) { Show-PilotError 'USP009' "未找到 $exe,服务器文件还没下载"; return $false }
+    $modeArg = if ($inst.internet) { '+InternetServer/' + $inst.id } else { '+LanServer/' + $inst.id }
+    $queue = Get-CommandQueueDir $inst.id
+    $consoleLog = Get-ConsoleLogPath $inst.id
+    $heartbeat = Join-Path (Get-RunDir) ($inst.id + '.host.heartbeat')
+    $rec = [ordered]@{ instanceId = $inst.id; pid = $PID; startTime = (Get-Process -Id $PID).StartTime.ToString('o') }
+    [System.IO.File]::WriteAllText((Get-HostPidPath $inst.id), ($rec | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
+    if (-not ('PilotManagedHost' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Text;
+using System.Threading;
+public static class PilotManagedHost {
+    static readonly object Gate = new object();
+    static string LogPath;
+    static void Append(string line) {
+        lock (Gate) {
+            try {
+                File.AppendAllText(LogPath, "[" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "] " + line + "\r\n", new UTF8Encoding(false));
+                FileInfo fi = new FileInfo(LogPath);
+                if (fi.Length > 2097152) {
+                    string[] lines = File.ReadAllLines(LogPath);
+                    int keep = Math.Min(2000, lines.Length);
+                    string[] tail = new string[keep];
+                    Array.Copy(lines, lines.Length - keep, tail, 0, keep);
+                    File.WriteAllLines(LogPath, tail, new UTF8Encoding(false));
+                }
+            } catch { }
+        }
+    }
+    static void Pump(StreamReader reader, string tag) {
+        try { string line; while ((line = reader.ReadLine()) != null) Append(tag + line); } catch { }
+    }
+    public static int Run(string exe, string args, string workDir, string logPath, string queueDir, string heartbeatPath) {
+        LogPath = logPath;
+        ProcessStartInfo psi = new ProcessStartInfo();
+        psi.FileName = exe; psi.Arguments = args; psi.WorkingDirectory = workDir;
+        psi.UseShellExecute = false; psi.CreateNoWindow = true;
+        psi.RedirectStandardInput = true; psi.RedirectStandardOutput = true; psi.RedirectStandardError = true;
+        Process proc = new Process(); proc.StartInfo = psi;
+        proc.Start();
+        Append("[托管宿主] Unturned.exe 已启动 PID=" + proc.Id + " args=" + args);
+        Thread tOut = new Thread(() => Pump(proc.StandardOutput, "")); tOut.IsBackground = true; tOut.Start();
+        Thread tErr = new Thread(() => Pump(proc.StandardError, "[stderr] ")); tErr.IsBackground = true; tErr.Start();
+        while (!proc.HasExited) {
+            try { File.WriteAllText(heartbeatPath, DateTime.Now.ToString("o")); } catch { }
+            try {
+                foreach (string file in Directory.GetFiles(queueDir, "*.cmd")) {
+                    string ack = Path.ChangeExtension(file, ".ack");
+                    try {
+                        string cmd = File.ReadAllText(file).Trim();
+                        if (cmd.Length == 0 || cmd.Length > 300 || cmd.IndexOf('\n') >= 0 || cmd.IndexOf('\r') >= 0) throw new Exception("指令不合法");
+                        proc.StandardInput.WriteLine(cmd); proc.StandardInput.Flush();
+                        Append("[托管宿主] 已发送指令: " + cmd.Split(' ')[0]);
+                        File.WriteAllText(ack, "ok");
+                    } catch (Exception ex) { try { File.WriteAllText(ack, "error: " + ex.Message); } catch { } }
+                    try { File.Delete(file); } catch { }
+                }
+            } catch { }
+            Thread.Sleep(300);
+        }
+        proc.WaitForExit();
+        Append("[托管宿主] 服务器进程已退出 code=" + proc.ExitCode);
+        return proc.ExitCode;
+    }
+}
+'@
+    }
+    try {
+        $code = [PilotManagedHost]::Run($exe, ('-batchmode -nographics ' + $modeArg), $u3ds, $consoleLog, $queue, $heartbeat)
+        Write-PilotLog "Managed host for $($inst.id) exited code=$code"
+        return $true
+    } finally {
+        Remove-Item -LiteralPath (Get-HostPidPath $inst.id) -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $heartbeat -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath (Get-PidFilePath $inst.id) -Force -ErrorAction SilentlyContinue
+    }
+}
+function Start-ManagedHostProcess {
+    param($Cfg, $Inst)
+    $scriptPath = Join-Path $script:Root 'pilot.ps1'
+    $logPath = Join-Path $script:LogDir ('managedhost-' + $Inst.id + '.log')
+    Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $scriptPath + '"'), '-Action', 'ManagedHost', '-InstanceId', $Inst.id, '-NonInteractive') -WorkingDirectory $script:Root -WindowStyle Hidden -RedirectStandardOutput $logPath -RedirectStandardError ($logPath + '.err') | Out-Null
+    Write-Info "托管宿主已拉起(接管服务器 stdin/out,Web 指令可真发),日志: $logPath"
+}
 function Start-Server {
     param($Cfg, [switch]$FromMonitor)
     $inst = Get-CurrentInstance $Cfg
@@ -900,7 +1047,8 @@ function Start-Server {
     $launchTime = Get-Date
     Write-Host ("[启动中] 实例 {0},模式 {1},端口 {2}/{3} ..." -f $inst.id, $modeArg, $inst.port, ([int]$inst.port + 1)) -ForegroundColor Yellow
     try {
-        Start-Process -FilePath 'cmd.exe' -ArgumentList @('/c', ('"' + $helper + '"'), $modeArg) -WorkingDirectory $u3ds | Out-Null
+        if ($Cfg.launchMode -eq 'Managed') { Start-ManagedHostProcess $Cfg $inst }
+        else { Start-Process -FilePath 'cmd.exe' -ArgumentList @('/c', ('"' + $helper + '"'), $modeArg) -WorkingDirectory $u3ds | Out-Null }
     } catch { Show-PilotError 'USP009' $_.Exception.Message; return $false }
     Write-Info '等待服务器进程出现(最多 60 秒)...'
     $proc = $null
@@ -959,6 +1107,24 @@ function Stop-Server {
         Remove-Item -LiteralPath (Get-PidFilePath $inst.id) -Force -ErrorAction SilentlyContinue
         Write-Info "实例 $($inst.id) 未运行(已记录手动停服,监控不会拉起)"
         return $true
+    }
+    if (Test-ManagedHostAlive $inst.id) {
+        try {
+            Write-Host '[安全停服] 托管模式:自动发送 save -> shutdown ...' -ForegroundColor Yellow
+            [void](Send-ManagedCommand $inst.id 'save')
+            Start-Sleep -Seconds 3
+            [void](Send-ManagedCommand $inst.id 'shutdown')
+            for ($i = 0; $i -lt 45; $i++) {
+                Start-Sleep -Seconds 2
+                if ($null -eq (Get-ServerProcess $Cfg $inst.id)) {
+                    Remove-Item -LiteralPath (Get-PidFilePath $inst.id) -Force -ErrorAction SilentlyContinue
+                    Write-Ok "实例 $($inst.id) 已安全停止(托管模式)"
+                    return $true
+                }
+            }
+            Show-PilotError 'USP010' '托管 shutdown 后 90 秒服务器仍在运行'
+            return $false
+        } catch { Write-Warn2 "托管停服指令失败,转手动流程: $($_.Exception.Message)" }
     }
     Write-Host "[安全停服] 工具无法替你在服务器控制台打字,请你手动操作,预期流程如下:" -ForegroundColor Yellow
     Write-Host "  1) 切到 Unturned 服务器控制台窗口(不是本工具窗口);" -ForegroundColor Yellow
@@ -1849,10 +2015,9 @@ function Invoke-MainMenu {
 }
 
 
-# ---------------- 本地 Web 指挥台 (v2.0.0) ----------------
+# ---------------- 本地 Web 指挥台 (v2.1.0) ----------------
 # HttpListener 仅监听 127.0.0.1 随机端口 + 高熵 Token;写 API 强制 Token+POST。
-# 控制台指令类操作:服务器由 ServerHelper.bat 独立窗口启动,工具拿不到其标准输入,
-# 一律明确报错并给出要输入的指令,绝不假装已发送。
+# 托管模式下指令经队列由宿主写入服务器 stdin 真生效;Compat 模式宿主不在时明确报错,绝不假装已发送。
 $script:WebCpuLast = $null
 function New-WebToken {
     $bytes = New-Object byte[] 32
@@ -1898,6 +2063,8 @@ function Get-WebState {
         pid = $(if ($null -ne $proc) { $proc.Id } else { $null })
         internet = [bool]$inst.internet; serverCode = (Find-ServerCode $Cfg)
         autoRestartOnCrash = [bool]$Cfg.autoRestartOnCrash
+        launchMode = [string]$Cfg.launchMode; managedHost = (Test-ManagedHostAlive $inst.id)
+        schedule = $Cfg.schedule
     }
 }
 function Get-GameplayConfigPath {
@@ -2095,6 +2262,8 @@ function Invoke-WebApi {
     if ($method -eq 'GET' -and $Path -eq '/api/logs') {
         $log = Get-LatestLogFile $cfg; $lines = @()
         if ($log) { try { $lines = @(Get-Content -LiteralPath $log -Tail 300 -Encoding UTF8) } catch { } }
+        $consoleLog = Get-ConsoleLogPath $inst.id
+        if (Test-Path -LiteralPath $consoleLog) { try { $lines = @($lines) + @('[托管控制台]') + @(Get-Content -LiteralPath $consoleLog -Tail 100 -Encoding UTF8) } catch { } }
         Send-WebJson $Context 200 ([ordered]@{ ok = $true; lines = $lines }); return
     }
     if ($method -eq 'GET' -and $Path -eq '/api/joincard') {
@@ -2126,22 +2295,47 @@ function Invoke-WebApi {
         Send-WebJson $Context 200 ([ordered]@{ ok = $true; items = $items; collectionCode = $code }); return
     }
     if ($method -eq 'GET' -and $Path -eq '/api/players') {
-        $online = @{}; $log = Get-LatestLogFile $cfg
+        # 只解析最后一次启动标记之后的连接/断开事件,历史日志/管理员行不算在线
+        $online = @{}; $log = Get-LatestLogFile $cfg; $procNow = Get-ServerProcess $cfg $inst.id
         if ($log) {
             try {
-                foreach ($line in (Get-Content -LiteralPath $log -Tail 2000 -Encoding UTF8)) {
+                $allLines = @(Get-Content -LiteralPath $log -Tail 20000 -Encoding UTF8)
+                $startIdx = -1
+                for ($i = 0; $i -lt $allLines.Count; $i++) {
+                    if ($allLines[$i] -match '(?i)dedicated server|starting server|loading level:\s*0%|server code[:\s]') { $startIdx = $i }
+                }
+                $lines = @()
+                if ($startIdx -ge 0) { $lines = @($allLines[$startIdx..($allLines.Count - 1)]) }
+                elseif ($null -ne $procNow) {
+                    foreach ($line in $allLines) {
+                        if ($line -match '(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2})') {
+                            try { if ([datetime]::Parse($Matches[1]) -ge $procNow.StartTime.AddSeconds(-30)) { $lines += $line } } catch { }
+                        }
+                    }
+                }
+                foreach ($line in $lines) {
+                    $isDisconnect = ($line -match '(?i)disconnect|disconnected|left the|quit|kicked|banned')
+                    $isConnect = ($line -match '(?i)connect|connected|joined|joining')
+                    if (-not $isDisconnect -and -not $isConnect) { continue }
                     foreach ($m in [regex]::Matches($line, '7656\d{13}')) {
-                        if ($line -match '(?i)disconnect|left|quit|kick|ban') { $online.Remove($m.Value) }
+                        if ($isDisconnect) { $online.Remove($m.Value) }
                         else {
                             $name = ($line -replace '7656\d{13}', '' -replace '[^A-Za-z0-9 _\-\u4e00-\u9fa5]', ' ').Trim()
                             if ($name.Length -gt 40) { $name = $name.Substring(0, 40) }
-                            $online[$m.Value] = $name
+                            $since = $null
+                            if ($line -match '(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2})') { try { $since = [datetime]::Parse($Matches[1]) } catch { } }
+                            $online[$m.Value] = @{ name = $name; since = $since }
                         }
                     }
                 }
             } catch { }
         }
-        $onlineList = @(); foreach ($k in $online.Keys) { $onlineList += [ordered]@{ id = $k; name = $online[$k] } }
+        $onlineList = @()
+        foreach ($k in $online.Keys) {
+            $mins = $null
+            if ($online[$k].since) { $mins = [math]::Max(0, [math]::Round(((Get-Date) - $online[$k].since).TotalMinutes, 0)) }
+            $onlineList += [ordered]@{ id = $k; name = $online[$k].name; onlineMinutes = $mins }
+        }
         $serverDir = Join-Path (Get-InstanceDir $cfg $inst.id) 'Server'
         Send-WebJson $Context 200 ([ordered]@{
             ok = $true; online = $onlineList
@@ -2208,7 +2402,8 @@ function Invoke-WebApi {
             'command' {
                 $cmd = ([string]$body.command).Trim()
                 if (-not $cmd -or $cmd.Length -gt 200 -or $cmd -match '[\r\n]') { throw '指令不合法' }
-                Send-WebJson $Context 501 ([ordered]@{ ok = $false; error = "无法代发控制台指令:服务器由 ServerHelper.bat 独立窗口启动,工具拿不到其标准输入。请切到服务器窗口输入: $cmd" }); return
+                [void](Send-ManagedCommand $inst.id $cmd)
+                Send-WebJson $Context 200 ([ordered]@{ ok = $true; message = "指令已发送到服务器控制台: $cmd" }); return
             }
             'schedule' {
                 $time = [string]$body.time
@@ -2228,6 +2423,45 @@ function Invoke-WebApi {
             'crashToggle' {
                 $cfg.autoRestartOnCrash = [bool]$body.enabled; Save-Config $cfg
                 Send-WebJson $Context 200 ([ordered]@{ ok = $true; message = "崩溃自动拉起已设置为 $($cfg.autoRestartOnCrash)(下次启动服务器时附带监控)" }); return
+            }
+            'launchMode' {
+                $mode = [string]$body.mode
+                if (@('Managed', 'Compat') -notcontains $mode) { throw 'launchMode 只能是 Managed/Compat' }
+                $cfg.launchMode = $mode; Save-Config $cfg
+                Send-WebJson $Context 200 ([ordered]@{ ok = $true; message = "启动模式已设为 $mode(下次启动生效;Managed 托管直启可真发指令,Compat 用 ServerHelper.bat)" }); return
+            }
+            'announceSave' {
+                $mins = [int]$body.minutes
+                if ($mins -lt 1 -or $mins -gt 1440) { throw '公告间隔需为 1-1440 分钟' }
+                $text = ([string]$body.text).Trim()
+                if (-not $text -or $text.Length -gt 120 -or $text -match '[\r\n]') { throw '公告文本不合法(单行<=120字)' }
+                $cfg.schedule.announceEnabled = [bool]$body.enabled; $cfg.schedule.announceMinutes = $mins; $cfg.schedule.announceText = $text; Save-Config $cfg
+                $taskName = 'UnturnedServerPilot-Announce-' + $inst.id
+                if ($body.enabled) {
+                    $scriptPath = Join-Path $script:Root 'pilot.ps1'
+                    $tr = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$scriptPath`" -Action Announce -InstanceId `"$($inst.id)`" -NonInteractive"
+                    & schtasks /Create /TN $taskName /TR $tr.Replace('"', '\"') /SC MINUTE /MO $mins /F | Out-Null
+                    if ($LASTEXITCODE -ne 0) { throw "schtasks 退出码 $LASTEXITCODE" }
+                } else { & schtasks /Delete /TN $taskName /F 2>$null | Out-Null }
+                Send-WebJson $Context 200 ([ordered]@{ ok = $true; message = "定时公告已保存(enabled=$($cfg.schedule.announceEnabled),每 $mins 分钟,托管模式下真发 say)" }); return
+            }
+            'restartSchedule' {
+                $time = [string]$body.time
+                if ($time -notmatch '^([01]\d|2[0-3]):[0-5]\d$') { throw '时间格式应为 HH:mm' }
+                $cfg.schedule.restartEnabled = [bool]$body.enabled; $cfg.schedule.restartTime = $time; Save-Config $cfg
+                $taskName = 'UnturnedServerPilot-Restart-' + $inst.id
+                if ($body.enabled) {
+                    # 任务在重启时刻前 5 分钟触发 CountdownRestart(5/1 分钟 say -> save -> shutdown -> 拉起)
+                    $trigger = ([datetime]::ParseExact($time, 'HH:mm', $null)).AddMinutes(-5).ToString('HH:mm')
+                    $scriptPath = Join-Path $script:Root 'pilot.ps1'
+                    $tr = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$scriptPath`" -Action CountdownRestart -InstanceId `"$($inst.id)`" -NonInteractive"
+                    & schtasks /Create /TN $taskName /TR $tr.Replace('"', '\"') /SC DAILY /ST $trigger /F | Out-Null
+                    if ($LASTEXITCODE -ne 0) { throw "schtasks 退出码 $LASTEXITCODE" }
+                    Send-WebJson $Context 200 ([ordered]@{ ok = $true; message = "定时维护重启已设为每天 $time(提前5分钟开始倒计时广播,托管模式生效)" }); return
+                } else {
+                    & schtasks /Delete /TN $taskName /F 2>$null | Out-Null
+                    Send-WebJson $Context 200 ([ordered]@{ ok = $true; message = '定时维护重启已关闭' }); return
+                }
             }
             default { throw "未知 action: $action" }
         }
@@ -2311,9 +2545,48 @@ function Invoke-WebApi {
         if ($op -eq 'kick' -or $op -eq 'ban') {
             $reason = ([string]$body.reason) -replace '[\r\n/]', ' '
             $cmd = if ($op -eq 'kick') { "kick $steamId/$reason" } else { "ban $steamId/$reason" }
-            Send-WebJson $Context 501 ([ordered]@{ ok = $false; error = "踢出/封禁是运行时控制台命令,工具拿不到服务器标准输入,无法代发。请切到服务器窗口输入: $cmd" }); return
+            [void](Send-ManagedCommand $inst.id $cmd)
+            if ($op -eq 'ban') { [void](Edit-IdListFile (Join-Path $serverDir 'Blacklist.dat') $steamId $true) }
+            Send-WebJson $Context 200 ([ordered]@{ ok = $true; message = "已发送: $cmd" }); return
         }
         throw "未知 players op: $op"
+    }
+    if ($Path -eq '/api/instances') {
+        $op = [string]$body.op; $newId = [string]$body.id
+        if (-not (Test-ValidServerId $newId)) { throw '实例 id 不合法(字母/数字/-/_ ,1-32位)' }
+        if ($null -ne (Get-Instance $cfg $newId)) { throw '该实例已存在' }
+        $port = Get-FreePortPair $cfg
+        if ($op -eq 'clone') {
+            $srcId = [string]$body.sourceId; if (-not $srcId) { $srcId = $inst.id }
+            $src = Get-Instance $cfg $srcId; if ($null -eq $src) { throw '源实例不存在' }
+            if ($null -ne (Get-ServerProcess $cfg $srcId)) { throw '源实例运行中,请停服后克隆以免存档不一致' }
+            $srcDir = Get-InstanceDir $cfg $srcId; $dstDir = Get-InstanceDir $cfg $newId
+            $serversDir = Join-Path (Get-U3dsPath $cfg) 'Servers'
+            if (-not (Test-PathInsideRoot $srcDir $serversDir) -or -not (Test-PathInsideRoot $dstDir $serversDir)) { throw '实例路径安全检查未通过' }
+            if (Test-Path -LiteralPath $srcDir) { Copy-Item -LiteralPath $srcDir -Destination $dstDir -Recurse -Force }
+            $newInst = [pscustomobject]@{ id = $newId; port = $port; internet = [bool]$src.internet; difficultyNote = [string]$src.difficultyNote }
+            $cfg.instances = @($cfg.instances) + $newInst; Save-Config $cfg
+            Ensure-InstanceConfig $cfg $newInst
+            # 克隆不带敏感信息:清密码/GSLT,端口避冲突
+            Write-Commands $cfg $newId @{ Port = [string]$port; Password = ''; GSLT = '' }
+            Send-WebJson $Context 200 ([ordered]@{ ok = $true; message = "已克隆为 $newId,端口 $port/$($port + 1)(已清除克隆的密码/GSLT)" }); return
+        }
+        if ($op -eq 'create' -or $op -eq 'template') {
+            $tpl = [string]$body.template; if ($op -eq 'create' -and -not $tpl) { $tpl = 'pve' }
+            $presets = @{
+                pve = @{ Name = 'Friends PvE Server'; Mode = 'Normal'; MaxPlayers = '24'; PvE = '__FLAG__'; Cheats = '' }
+                mod = @{ Name = 'Mod Test Server'; Mode = 'Easy'; MaxPlayers = '12'; PvE = '__FLAG__'; Cheats = '__FLAG__' }
+                pvp = @{ Name = 'Hardcore PvP Server'; Mode = 'Hard'; MaxPlayers = '48'; PvE = ''; Cheats = '' }
+            }
+            if (-not $presets.ContainsKey($tpl)) { throw '模板只能是 pve/mod/pvp' }
+            $newInst = [pscustomobject]@{ id = $newId; port = $port; internet = $false; difficultyNote = $presets[$tpl].Mode }
+            $cfg.instances = @($cfg.instances) + $newInst; Save-Config $cfg
+            Ensure-InstanceConfig $cfg $newInst
+            $vals = $presets[$tpl].Clone(); $vals['Port'] = [string]$port; $vals['Map'] = 'PEI'; $vals['Perspective'] = 'Both'
+            Write-Commands $cfg $newId $vals
+            Send-WebJson $Context 200 ([ordered]@{ ok = $true; message = "实例 $newId 已创建(模板 $tpl),端口 $port/$($port + 1)" }); return
+        }
+        throw "未知 instances op: $op"
     }
     Send-WebJson $Context 404 ([ordered]@{ ok = $false; error = '未知 API 路径' })
 }
@@ -2400,8 +2673,26 @@ try {
             'Precheck' { $actionResult = Invoke-Precheck $cfg }
             'CopyJoinInfo' { $actionResult = Copy-JoinInfo $cfg }
             'WebUI' { $actionResult = Invoke-WebUI $cfg }
+            'ManagedHost' { $actionResult = Invoke-ManagedHost $cfg }
+            'Announce' {
+                $cur = Get-CurrentInstance $cfg
+                if ($cfg.schedule.announceEnabled) { [void](Send-ManagedCommand $cur.id ('say ' + $cfg.schedule.announceText)); $actionResult = $true }
+                else { $actionResult = $true }
+            }
+            'CountdownRestart' {
+                $cur = Get-CurrentInstance $cfg
+                if (-not $cfg.schedule.restartEnabled) { $actionResult = $true }
+                else {
+                    [void](Send-ManagedCommand $cur.id 'say 服务器将在 5 分钟后维护重启,请尽快找安全位置')
+                    Start-Sleep -Seconds 240
+                    [void](Send-ManagedCommand $cur.id 'say 服务器将在 1 分钟后维护重启')
+                    Start-Sleep -Seconds 60
+                    $actionResult = Restart-Server $cfg
+                    if ($actionResult) { Start-CrashMonitor $cfg }
+                }
+            }
             default {
-                Show-PilotError 'USP008' "未知 Action: $Action(可用 OneClick/Menu/Start/Stop/Backup/Monitor/Precheck/CopyJoinInfo/WebUI)"
+                Show-PilotError 'USP008' "未知 Action: $Action(可用 OneClick/Menu/Start/Stop/Backup/Monitor/Precheck/CopyJoinInfo/WebUI/ManagedHost/Announce/CountdownRestart)"
                 $actionResult = $false
             }
         }

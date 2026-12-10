@@ -1,10 +1,10 @@
 ﻿<#
 打包 Release: 生成 UnturnedServerPilot-v<版本>.zip + SHA256
-用法: powershell -ExecutionPolicy Bypass -File tools\打包Release.ps1 [-Version 2.0.0]
+用法: powershell -ExecutionPolicy Bypass -File tools\打包Release.ps1 [-Version 2.1.0]
 玩家 ZIP 只含: 入口 bat、pilot.ps1、web/index.html、预编译 exe(存在时)或图形界面说明、用户文档、LICENSE、模板 pilot.json。
 绝不打包 .github/src/tools/内部清单,也不打包 steamcmd/U3DS/备份/日志等游戏本体与本地数据。
 #>
-param([string]$Version = '2.0.0')
+param([string]$Version = '2.1.0')
 $ErrorActionPreference = 'Stop'
 try {
     $root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
@@ -54,7 +54,8 @@ try {
     $template = [ordered]@{
         version = $Version; u3dsPath = ''; currentInstance = 'MyServer'
         downloadSource = 'Official'; allowMirrors = $false; mirrors = @()
-        backupKeep = 5; autoRestartOnCrash = $false
+        backupKeep = 5; autoRestartOnCrash = $false; launchMode = 'Managed'
+        schedule = [ordered]@{ announceEnabled = $false; announceMinutes = 30; announceText = '服务器运行中,祝游戏愉快'; restartEnabled = $false; restartTime = '05:00' }
         instances = @([ordered]@{ id = 'MyServer'; port = 27015; internet = $false; difficultyNote = 'Normal' })
     }
     ($template | ConvertTo-Json -Depth 6) | Set-Content -LiteralPath (Join-Path $staging 'pilot.json') -Encoding UTF8

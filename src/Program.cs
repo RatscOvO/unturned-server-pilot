@@ -234,10 +234,10 @@ namespace UnturnedServerPilot
                 string cfgPath = Path.Combine(rootDir, "pilot.json");
                 if (!File.Exists(cfgPath)) return "当前实例: 未配置(先一键开服生成)";
                 string text = File.ReadAllText(cfgPath);
-                Match cur = Regex.Match(text, "\"currentInstance\"\s*:\s*\"((?:\\\\.|[^\"\\\\])*)\"");
+                Match cur = Regex.Match(text, "\"currentInstance\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"");
                 if (!cur.Success) return "当前实例: 未知";
                 string id = cur.Groups[1].Value.Replace("\\\\", "\\").Replace("\\\"", "\"");
-                string pattern = "\"id\"\s*:\s*\"" + Regex.Escape(id) + "\"[\s\S]*?\"port\"\s*:\s*(\d+)";
+                string pattern = "\"id\"\\s*:\\s*\"" + Regex.Escape(id) + "\"[\\s\\S]*?\"port\"\\s*:\\s*(\\d+)";
                 Match pm = Regex.Match(text, pattern);
                 if (pm.Success) return "当前实例: " + id + "  ·  端口 " + pm.Groups[1].Value + "/" + (int.Parse(pm.Groups[1].Value) + 1);
                 return "当前实例: " + id;

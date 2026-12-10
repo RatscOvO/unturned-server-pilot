@@ -1,6 +1,10 @@
 name: CI
 on:
   push:
+    branches:
+      - main
+    tags:
+      - 'v*'
   pull_request:
   workflow_dispatch:
 jobs:
@@ -15,7 +19,7 @@ jobs:
           Get-ChildItem -Recurse -Filter *.ps1 | ForEach-Object {
             $tokens = $null; $errors = $null
             [void][System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$tokens, [ref]$errors)
-            if ($errors -and $errors.Count -gt 0) { $failed = $true; Write-Host "::error::$($_.FullName) $($errors[0].Message)" } else { Write-Host "OK $($_.FullName)" }
+            if ($errors -and $errors.Count -gt 0) { $failed = $true; Write-Host "::error::$($_.FullName) $($errors[0].Message)" }
           }
           if ($failed) { exit 1 }
       - name: Compile GUI with csc.exe
@@ -24,3 +28,14 @@ jobs:
           $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
           & $csc /nologo /target:winexe /out:UnturnedServerPilot.exe /reference:System.Windows.Forms.dll /reference:System.Drawing.dll src\Program.cs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Package release
+        shell: powershell
+        run: powershell -ExecutionPolicy Bypass -File tools\打包Release.ps1 -Version 1.0.3
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: UnturnedServerPilot-v1.0.3
+          path: |
+            release/UnturnedServerPilot-v1.0.3.zip
+            release/UnturnedServerPilot-v1.0.3.zip.sha256.txt
+            UnturnedServerPilot.exe

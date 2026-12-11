@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>UnturnedServerPilot v2.2.0 指挥台</title>
+<title>UnturnedServerPilot v2.2.1 指挥台</title>
 <script>try{var t=localStorage.getItem('pilot-theme');if(t==='light'||t==='soft'||t==='night')document.documentElement.dataset.theme=t}catch(e){}</script>
 <style>
 :root{--spring:cubic-bezier(0.34,1.56,0.64,1)}
@@ -121,7 +121,7 @@ input[type=range]{padding:0}.switch{display:flex;align-items:center;gap:8px}.swi
 <body>
 <div class="layout">
 <nav>
-<h1>UnturnedServerPilot</h1><div class="sub">v2.2.0 本地指挥台 · 仅本机</div>
+<h1>UnturnedServerPilot</h1><div class="sub">v2.2.1 本地指挥台 · 仅本机</div>
 <button data-page="overview" class="page-btn active">总览与实时控制台</button>
 <button data-page="config" class="page-btn">可视化配置中心</button>
 <button data-page="workshop" class="page-btn">Workshop 模组管理</button>
@@ -258,7 +258,7 @@ input[type=range]{padding:0}.switch{display:flex;align-items:center;gap:8px}.swi
 <div class="grid"><div><label>代理模式</label><select id="proxyMode"><option value="Auto">自动</option><option value="Direct">直连国内源</option><option value="Proxy">走本地代理</option></select></div>
 <div><label>自定义 SteamCMD 加速前缀（https，可空）</label><input id="steamPrefix" placeholder="https://gh-proxy.example/"></div>
 <div><label>自定义 GitHub 加速前缀（https，可空）</label><input id="ghPrefix" placeholder="https://gh-proxy.example/"></div></div>
-<button class="btn green" onclick="saveNetwork()">保存网络设置</button><button class="btn secondary" onclick="loadNetwork()">重新测速</button>
+<button class="btn green" onclick="saveNetwork()">保存网络设置</button><button class="btn secondary" onclick="loadNetwork(true)">重新测速</button>
 <p class="muted">镜像下载后仍强制校验：steamcmd.exe 须 Valve 有效签名；带 SHA256 的文件校验失败自动删 .part 切源。死代理会被识别提示。</p></div></section>
 <section id="files" class="page"><div class="card"><h2>文件管理（仅当前实例目录）</h2>
 <div class="row"><input id="fileRel" placeholder="相对路径，如 Server"><button class="btn secondary" style="flex:0 0 120px" onclick="loadFiles(fileRel.value)">打开目录</button></div>
@@ -297,7 +297,8 @@ input[type=range]{padding:0}.switch{display:flex;align-items:center;gap:8px}.swi
 <script>
 var token=new URLSearchParams(location.search).get('token')||'';
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
-function api(path,method,body){return fetch(path,{method:method||'GET',headers:{'X-Pilot-Token':token,'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined}).then(function(r){return r.json().then(function(j){if(!r.ok||j.ok===false)throw new Error(j.error||('HTTP '+r.status));return j})})}
+function api(path,method,body){var ctrl=(typeof AbortController!=='undefined')?new AbortController():null;var timer=ctrl?setTimeout(function(){ctrl.abort()},8000):null;
+return fetch(path,{method:method||'GET',headers:{'X-Pilot-Token':token,'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined,signal:ctrl?ctrl.signal:undefined}).then(function(r){if(timer)clearTimeout(timer);return r.json().then(function(j){if(!r.ok||j.ok===false)throw new Error(j.error||('HTTP '+r.status));return j})}).catch(function(e){if(timer)clearTimeout(timer);if(e&&e.name==='AbortError')throw new Error('请求超时（8 秒），请稍后重试');throw e})}
 
 /* 主题 */
 function setTheme(t){document.documentElement.dataset.theme=t;try{localStorage.setItem('pilot-theme',t)}catch(e){}
@@ -503,13 +504,13 @@ function cmdSuggest(){var v=document.getElementById('cmdInput').value.toLowerCas
 var hits=cmdWords.filter(function(w){return !v||w.indexOf(v)===0});
 document.getElementById('cmdSuggest').innerHTML=hits.map(function(w){return '<button class="chip" onclick="document.getElementById(\'cmdInput\').value=\''+w+'\';document.getElementById(\'cmdInput\').focus()">'+esc(w.trim())+'</button>'}).join('')}
 function wsRetry(){trackTask('重试失败模组',api('/api/workshop-retry','POST',{})).then(function(j){toastOk(j.message)}).catch(toastErr)}
-function loadNetwork(){api('/api/network').then(function(j){
+function loadNetwork(bench){api(bench?'/api/network/bench':'/api/network',bench?'POST':undefined,bench?{}:undefined).then(function(j){
 proxyMode.value=j.proxyMode;steamPrefix.value=j.steamCmdPrefix||'';ghPrefix.value=j.gitHubPrefix||'';
 var d=j.download||{};
 document.getElementById('netState').innerHTML=
 '<p>代理：'+esc(j.proxy.systemProxy||'未配置系统代理')+(j.proxy.deadProxy?' <b style="color:#ef4444">（已失效死代理，建议清理或切直连）</b>':'')+'<br>本地代理端口：'+esc((j.proxy.localPorts||[]).join(', ')||'未检测到 7890/7897/10808/10809')+
 '<br>虚拟局域网：'+esc((j.vpn||[]).map(function(v){return v.kind+' '+v.ip}).join('；')||'未检测到 Tailscale/ZeroTier/Radmin')+'</p>'+
-'<table><tr><th>源</th><th>延迟</th><th>状态</th></tr>'+j.sources.map(function(s){return '<tr><td><span class="lamp '+s.level+'"></span>'+esc(s.host)+'</td><td>'+(s.ms==null?'超时':s.ms+' ms')+'</td><td>'+esc(s.level==='circuit'?'已熔断':s.level)+'</td></tr>'}).join('')+'</table>'+
+'<table><tr><th>源</th><th>延迟</th><th>状态</th></tr>'+j.sources.map(function(s){return '<tr><td><span class="lamp '+s.level+'"></span>'+esc(s.host)+'</td><td>'+(s.ms==null?(s.level==='pending'?'待测速':'超时'):s.ms+' ms')+'</td><td>'+esc(s.level==='circuit'?'已熔断':(s.level==='pending'?'待测速':s.level))+'</td></tr>'}).join('')+'</table>'+
 '<p class="muted">下载状态：'+esc(d.state||'idle')+' · 当前源 '+esc(d.source||'-')+' · 速率 '+(d.rateMBps||0)+' MB/s · 断点续传 '+(d.resumed?'是':'否')+' · 重试 '+(d.retries||0)+' · 校验 '+(d.verified?'✓ 已通过':'未完成')+'</p>'}).catch(toastErr)}
 function saveNetwork(){api('/api/network','POST',{proxyMode:proxyMode.value,steamCmdPrefix:steamPrefix.value.trim(),gitHubPrefix:ghPrefix.value.trim()}).then(function(j){toastOk(j.message);loadNetwork()}).catch(toastErr)}
 function loadFiles(rel){api('/api/files?rel='+encodeURIComponent(rel||'')).then(function(j){fileRel.value=j.rel||'';

@@ -1,5 +1,5 @@
 ﻿<#
-UnturnedServerPilot v2.2.0 - Unturned 专用服务器一键开服工具
+UnturnedServerPilot v2.2.1 - Unturned 专用服务器一键开服工具
 PowerShell 5.1 (Windows 10/11 自带), 零依赖.
 用法: 双击 一键开服.bat / 管理面板.bat; 或 powershell -File pilot.ps1 -Action Menu
 说明: 本工具不分发游戏本体; 服务器文件由 SteamCMD 从 Steam 官方 CDN 下载 (AppID 1110390).
@@ -11,7 +11,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $script:NonInteractive = [bool]$NonInteractive
-$script:Version = '2.2.0'
+$script:Version = '2.2.1'
 # 强制 TLS 1.2(旧系统默认可能协商低版本被 CDN 拒绝)
 try { [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12 } catch { }
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
@@ -108,7 +108,7 @@ function Pause-Return {
 # ---------------- 配置 pilot.json ----------------
 function Get-DefaultConfig {
     return [ordered]@{
-        version = '2.2.0'
+        version = '2.2.1'
         u3dsPath = ''            # 空 = 工具目录下 U3DS; 导入已有服务器时填其路径
         currentInstance = 'MyServer'
         downloadSource = 'Official'  # 默认只用官方源;Auto/Manual 仅在 allowMirrors=true(显式 opt-in)时生效
@@ -347,7 +347,7 @@ function Test-IsAdmin {
 function Get-ServerProcess {
     # 按实例识别进程(H1):优先 PID 文件(PID+路径+启动时间核对,防 PID 复用),
     # 其次命令行匹配 +LanServer/<id> 或 +InternetServer/<id>;绝不把别的实例当当前实例
-    param($Cfg, [string]$Id = '')
+    param($Cfg, [string]$Id = '', [switch]$Light)
     if (-not $Id) {
         $cur = Get-CurrentInstance $Cfg
         if ($null -eq $cur) { return $null }
@@ -372,6 +372,14 @@ function Get-ServerProcess {
         } catch {
             Remove-Item -LiteralPath $pidFile -Force -ErrorAction SilentlyContinue
         }
+    }
+    if ($Light) {
+        # Light path for 2s metrics polling: Get-Process only, never CIM.
+        # PID-file match above already ran; fall back to any Unturned under U3DS.
+        foreach ($p in @(Get-Process -Name 'Unturned' -ErrorAction SilentlyContinue)) {
+            try { if ($p.Path -and (Test-PathInsideRoot $p.Path $u3ds)) { return $p } } catch { }
+        }
+        return $null
     }
     try {
         $pattern = '(?i)(LanServer|InternetServer)/' + [regex]::Escape($Id) + '(\s|"|$)'
@@ -1031,7 +1039,7 @@ function Invoke-ConfigWizard {
 }
 
 # ---------------- 启动 / 停止 / 重启 ----------------
-# ---------------- 托管启动模式 (v2.2.0) ----------------
+# ---------------- 托管启动模式 (v2.2.1) ----------------
 # 独立宿主进程(ManagedHost)用 ProcessStartInfo 直启 Unturned.exe 并重定向
 # StandardInput/Output/Error,异步读输出写环形缓冲日志;Web/CLI 经命令队列文件
 # 把指令交给宿主写入 stdin,宿主回 ack。Compat 模式仍走 ServerHelper.bat。
@@ -2179,10 +2187,61 @@ function Invoke-MainMenu {
 }
 
 
-# ---------------- 本地 Web 指挥台 (v2.2.0) ----------------
+# ---------------- 本地 Web 指挥台 (v2.2.1) ----------------
 # HttpListener 仅监听 127.0.0.1 随机端口 + 高熵 Token;写 API 强制 Token+POST。
 # 托管模式下指令经队列由宿主写入服务器 stdin 真生效;Compat 模式宿主不在时明确报错,绝不假装已发送。
 $script:WebCpuLast = $null
+$script:FirewallCache = @{}
+$script:NetworkCache = $null
+$script:NetworkCacheAt = $null
+$script:VpnCache = $null
+$script:VpnCacheAt = $null
+function Test-UdpPortFreeFast {
+    param([int]$Port)
+    try {
+        $props = [System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties()
+        foreach ($ep in $props.GetActiveUdpListeners()) { if ($ep.Port -eq $Port) { return $false } }
+        return $true
+    } catch { return $true }
+}
+function Get-FirewallStateCached {
+    param([int]$Port)
+    $key = [string]$Port
+    $now = Get-Date
+    if ($script:FirewallCache.ContainsKey($key)) {
+        $c = $script:FirewallCache[$key]
+        if (($now - $c.At).TotalSeconds -lt 60) { return $c }
+    }
+    $ok = $false; $detail = '未检测到本工具防火墙规则(LAN+Server Code 一般不需要)'
+    try {
+        $rule = Get-NetFirewallRule -DisplayName "UnturnedServerPilot UDP $Port-$($Port + 1)" -ErrorAction Stop
+        if ($rule) { $ok = $true; $detail = '已添加 UDP 入站规则' }
+    } catch { }
+    $entry = @{ At = $now; Ok = $ok; Detail = $detail }
+    $script:FirewallCache[$key] = $entry
+    return $entry
+}
+function Get-ProxyInfoLight {
+    # Registry/env only: no TCP port scan, safe for first paint.
+    param($Cfg)
+    $systemProxy = ''
+    try {
+        $key = Get-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' -ErrorAction Stop
+        if ($key.ProxyEnable -eq 1 -and $key.ProxyServer) { $systemProxy = [string]$key.ProxyServer }
+    } catch { }
+    if (-not $systemProxy) {
+        foreach ($envName in @('HTTPS_PROXY','https_proxy','HTTP_PROXY','http_proxy')) {
+            $v = [Environment]::GetEnvironmentVariable($envName)
+            if ($v) { $systemProxy = $v; break }
+        }
+    }
+    $mode = 'Auto'; if ($Cfg -and $Cfg.proxyMode) { $mode = [string]$Cfg.proxyMode }
+    $local = @(); $dead = $false
+    if ($script:NetworkCache -and $script:NetworkCache.proxy) {
+        $local = @($script:NetworkCache.proxy.localPorts); $dead = [bool]$script:NetworkCache.proxy.deadProxy
+    }
+    return [ordered]@{ mode=$mode; systemProxy=$systemProxy; deadProxy=$dead; localPorts=$local }
+}
 function New-WebToken {
     $bytes = New-Object byte[] 32
     $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
@@ -2418,6 +2477,9 @@ function Invoke-WebRestore {
     }
 }
 function Get-VpnAdapters {
+    param([switch]$CachedOnly)
+    if ($script:VpnCache -and $script:VpnCacheAt -and ((Get-Date) - $script:VpnCacheAt).TotalSeconds -lt 60) { return $script:VpnCache }
+    if ($CachedOnly) { if ($script:VpnCache) { return $script:VpnCache } else { return @() } }
     $result = @()
     try {
         foreach ($a in @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction Stop | Where-Object { $_.IPAddress -notmatch '^127\.' -and $_.IPAddress -notmatch '^169\.254\.' })) {
@@ -2430,26 +2492,46 @@ function Get-VpnAdapters {
             if ($kind) { $result += [ordered]@{ kind=$kind; name=[string]$a.InterfaceAlias; ip=[string]$a.IPAddress } }
         }
     } catch { }
+    $script:VpnCache = $result; $script:VpnCacheAt = Get-Date
     return $result
 }
 function Get-NetworkState {
-    param($Cfg)
-    $sources = @()
+    param($Cfg, [switch]$Refresh)
     $urls = @($script:SteamCmdOfficialUrl)
     if ($Cfg.steamCmdPrefix) { $urls += ($Cfg.steamCmdPrefix.TrimEnd('/') + '/' + $script:SteamCmdOfficialUrl) }
     foreach ($m in @($Cfg.mirrors)) { $urls += ([string]$m).TrimEnd('/') + '/' + $script:SteamCmdOfficialUrl }
-    foreach ($u in @($urls | Select-Object -Unique)) {
+    $urls = @($urls | Select-Object -Unique)
+    $dl = $script:DownloadStatus
+    $dlFile = Join-Path (Get-RunDir) 'download-status.json'
+    if (Test-Path -LiteralPath $dlFile) { try { $dl = Get-Content -LiteralPath $dlFile -Raw -Encoding UTF8 | ConvertFrom-Json } catch { } }
+    if (-not $Refresh) {
+        # First paint: never bench / scan synchronously; serve cache or pending list.
+        if ($script:NetworkCache) {
+            $cached = $script:NetworkCache
+            return [ordered]@{ ok=$true; proxy=(Get-ProxyInfoLight $Cfg); sources=@($cached.sources); download=$dl; vpn=@(Get-VpnAdapters -CachedOnly)
+                proxyMode=[string]$Cfg.proxyMode; steamCmdPrefix=[string]$Cfg.steamCmdPrefix; gitHubPrefix=[string]$Cfg.gitHubPrefix; cached=$true }
+        }
+        $pending = @()
+        foreach ($u in $urls) {
+            $hostName = ([System.Uri]$u).Host
+            $fails = 0; if ($script:DownloadCircuit.ContainsKey($hostName)) { $fails = [int]$script:DownloadCircuit[$hostName] }
+            $pending += [ordered]@{ url=$u; host=$hostName; ms=$null; level=$(if ($fails -ge 2) { 'circuit' } else { 'pending' }); failures=$fails }
+        }
+        return [ordered]@{ ok=$true; proxy=(Get-ProxyInfoLight $Cfg); sources=$pending; download=$dl; vpn=@(Get-VpnAdapters -CachedOnly)
+            proxyMode=[string]$Cfg.proxyMode; steamCmdPrefix=[string]$Cfg.steamCmdPrefix; gitHubPrefix=[string]$Cfg.gitHubPrefix; cached=$false; pending=$true }
+    }
+    $sources = @()
+    foreach ($u in $urls) {
         $hostName = ([System.Uri]$u).Host
         $fails = 0; if ($script:DownloadCircuit.ContainsKey($hostName)) { $fails = [int]$script:DownloadCircuit[$hostName] }
         $ms = Measure-UrlSpeed $u
         $level = if ($fails -ge 2) { 'circuit' } elseif ($ms -eq [int]::MaxValue) { 'red' } elseif ($ms -lt 800) { 'green' } else { 'yellow' }
         $sources += [ordered]@{ url=$u; host=$hostName; ms=$(if($ms -eq [int]::MaxValue){$null}else{$ms}); level=$level; failures=$fails }
     }
-    $dl = $script:DownloadStatus
-    $dlFile = Join-Path (Get-RunDir) 'download-status.json'
-    if (Test-Path -LiteralPath $dlFile) { try { $dl = Get-Content -LiteralPath $dlFile -Raw -Encoding UTF8 | ConvertFrom-Json } catch { } }
-    return [ordered]@{ ok=$true; proxy=(Get-ProxyInfo $Cfg); sources=$sources; download=$dl; vpn=@(Get-VpnAdapters)
-        proxyMode=[string]$Cfg.proxyMode; steamCmdPrefix=[string]$Cfg.steamCmdPrefix; gitHubPrefix=[string]$Cfg.gitHubPrefix }
+    $state = [ordered]@{ ok=$true; proxy=(Get-ProxyInfo $Cfg); sources=$sources; download=$dl; vpn=@(Get-VpnAdapters)
+        proxyMode=[string]$Cfg.proxyMode; steamCmdPrefix=[string]$Cfg.steamCmdPrefix; gitHubPrefix=[string]$Cfg.gitHubPrefix; cached=$false }
+    $script:NetworkCache = $state; $script:NetworkCacheAt = Get-Date
+    return $state
 }
 function Resolve-InstanceFile {
     param($Cfg, [string]$Id, [string]$Rel)
@@ -2594,7 +2676,7 @@ function Invoke-WebApi {
         }); return
     }
     if ($method -eq 'GET' -and $Path -eq '/api/metrics') {
-        $proc = Get-ServerProcess $cfg $inst.id
+        $proc = Get-ServerProcess $cfg $inst.id -Light
         $cpu = 0; $mem = 0; $uptime = 0
         if ($null -ne $proc) {
             $mem = [math]::Round($proc.WorkingSet64 / 1MB, 0)
@@ -2607,15 +2689,12 @@ function Invoke-WebApi {
             $script:WebCpuLast = @{ Pid = $proc.Id; Ms = $nowMs; At = $now }
         }
         $diskFree = 0
-        try { $drive = Get-PSDrive -Name ([System.IO.Path]::GetPathRoot($script:Root).Substring(0, 1)); $diskFree = [math]::Round($drive.Free / 1GB, 1) } catch { }
+        try { $di = New-Object System.IO.DriveInfo ([System.IO.Path]::GetPathRoot($script:Root)); $diskFree = [math]::Round($di.AvailableFreeSpace / 1GB, 1) } catch { }
         $diag = @()
-        $portFree = (Test-UdpPortFree ([int]$inst.port)) -and (Test-UdpPortFree ([int]$inst.port + 1))
+        $portFree = $false; if ($null -eq $proc) { $portFree = (Test-UdpPortFreeFast ([int]$inst.port)) -and (Test-UdpPortFreeFast ([int]$inst.port + 1)) }
         $diag += [ordered]@{ name = '端口'; ok = [bool]($portFree -or ($null -ne $proc)); detail = $(if ($null -ne $proc) { "UDP $($inst.port)/$([int]$inst.port + 1) 由运行中服务器占用" } elseif ($portFree) { "UDP $($inst.port)/$([int]$inst.port + 1) 空闲" } else { "UDP $($inst.port)/$([int]$inst.port + 1) 被其他程序占用" }) }
-        $fwOk = $false; $fwDetail = '未检测到本工具防火墙规则(LAN+Server Code 一般不需要)'
-        try {
-            $rule = Get-NetFirewallRule -DisplayName "UnturnedServerPilot UDP $($inst.port)-$([int]$inst.port + 1)" -ErrorAction Stop
-            if ($rule) { $fwOk = $true; $fwDetail = '已添加 UDP 入站规则' }
-        } catch { }
+        $fw = Get-FirewallStateCached ([int]$inst.port)
+        $fwOk = [bool]$fw.Ok; $fwDetail = [string]$fw.Detail
         $diag += [ordered]@{ name = '防火墙'; ok = $fwOk; detail = $fwDetail }
         $steamExe = Join-Path (Get-SteamCmdDir) 'steamcmd.exe'
         $steamOk = (Test-Path -LiteralPath $steamExe)
@@ -2854,6 +2933,9 @@ function Invoke-WebApi {
         throw "未知 instances op: $op"
     }
 
+    if ($Path -eq '/api/network/bench') {
+        Send-WebJson $Context 200 (Get-NetworkState $cfg -Refresh); return
+    }
     if ($Path -eq '/api/network') {
         $mode = [string]$body.proxyMode
         if (@('Auto','Direct','Proxy') -notcontains $mode) { throw 'proxyMode 只能 Auto/Direct/Proxy' }

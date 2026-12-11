@@ -1,4 +1,5 @@
 @echo off
+rem UnturnedServerPilot launcher - ASCII comments only, CRLF line endings.
 chcp 65001 >nul
 title 编译 UnturnedServerPilot 图形界面
 cd /d "%~dp0"

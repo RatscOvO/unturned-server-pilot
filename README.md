@@ -27,7 +27,7 @@
 | 诊断 | 日志查看、常见报错自动诊断（端口/模组/配置/GSLT）、脱敏诊断报告导出（Server Code/token/password/IP/Steam64ID/用户路径）、性能监控（CPU/内存/运行时长） |
 | 联机 | 加入信息一键复制（Server Code 日志解析，GUI「复制 Server Code」按钮 / `-Action CopyJoinInfo`）、端口检测、UPnP/端口转发引导、防火墙规则添加（单独提权） |
 | 报错体验 | 全中文报错 + 错误码（USP001–USP999，见 `docs/错误码对照表.md`），窗口不闪退 |
-| Web 指挥台（v2.2.0） | 本地亮色毛玻璃双栏面板（HttpListener 仅 127.0.0.1 随机端口 + 一次性 Token，零 CDN/零依赖）：总览实时日志、可视化配置、Workshop 合集码、玩家权限、性能 SVG 曲线与联机诊断、备份计划。托管模式（默认）直启 Unturned.exe 接管 stdin/out，say/save/day/night/kick/ban/shutdown 真生效；兼容模式保留 ServerHelper.bat，宿主不在时明确报错不假装发送。含多实例模板/克隆、定时公告与倒计时安全重启、Ctrl+K/三主题/Toast 液态玻璃 UI |
+| Web 指挥台（v2.2.1） | 本地亮色毛玻璃双栏面板（HttpListener 仅 127.0.0.1 随机端口 + 一次性 Token，零 CDN/零依赖）：总览实时日志、可视化配置、Workshop 合集码、玩家权限、性能 SVG 曲线与联机诊断、备份计划。托管模式（默认）直启 Unturned.exe 接管 stdin/out，say/save/day/night/kick/ban/shutdown 真生效；兼容模式保留 ServerHelper.bat，宿主不在时明确报错不假装发送。含多实例模板/克隆、定时公告与倒计时安全重启、Ctrl+K/三主题/Toast 液态玻璃 UI |
 | 兼容性 | Win10/Win11、中文/空格路径、非管理员可运行、旧硬件只提示不硬拦、.NET/PowerShell 依赖检测 |
 
 ## 重要说明
@@ -38,7 +38,7 @@
 - **Rocket**：原版 Rocket 已停更，本工具使用随服务器分发的 `Extras/Rocket.Unturned`（LDM 方式复制到 `Modules/`），插件放 `Servers/<实例>/Rocket/Plugins/`。工具不会自动下载任意 DLL。
 - **配置与退出码**：`pilot.json` 加载时逐项校验实例 id/端口/类型，不合法拒绝加载；脚本失败以退出码 1 结束，bat/GUI/计划任务可感知；`-NonInteractive` 模式确认走默认或报错，绝不卡死等待输入。
 - **高级配置**：管理面板菜单 20 优先打开实例根目录的 `Config.json`（现代 U3DS），不存在时回退旧版 `Config.txt`。
-- **未实机验证（诚实标注）**：v2.2.0 新增本地 Web 指挥台与 exe 轻量启动壳，并通过静态验证与 GitHub Actions 的 Windows PowerShell 5.1 解析/csc 编译检查（CI 打包校验 ZIP 内含 web/index.html 与 exe）；但**尚未在真实 Windows 机器上完整跑通**下载→开服→朋友加入全流程。欢迎按 `docs/使用说明.md` 实测并带脱敏诊断报告提 Issue。
+- **未实机验证（诚实标注）**：v2.2.1 热修 Web 轮询阻塞（metrics 防火墙 60 秒缓存/轻量进程查询、network 首屏缓存不测速、前端 8 秒超时）；v2.2.1 新增本地 Web 指挥台与 exe 轻量启动壳，并通过静态验证与 GitHub Actions 的 Windows PowerShell 5.1 解析/csc 编译检查（CI 打包校验 ZIP 内含 web/index.html 与 exe）；但**尚未在真实 Windows 机器上完整跑通**下载→开服→朋友加入全流程。欢迎按 `docs/使用说明.md` 实测并带脱敏诊断报告提 Issue。
 
 ## 文档
 

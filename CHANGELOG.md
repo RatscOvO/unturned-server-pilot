@@ -1,5 +1,11 @@
 ﻿# 更新日志
 
+## v2.2.1 - 2026-12-11
+- 热修 Web 轮询阻塞：/api/metrics 防火墙规则 60 秒缓存、进程走 Get-Process 轻量查询（不再每 2 秒 CIM）、端口检测改 .NET 监听表、磁盘改 DriveInfo，目标 <100ms 秒返。
+- /api/network 首屏只返缓存/待测速列表与注册表代理，不再同步测速/扫端口；点「重新测速」才 POST /api/network/bench 真测速并缓存。
+- 前端 api() 增加 8 秒 AbortController 超时提示，不再无限转圈。
+- 排查全部 .bat：rem/:: 注释纯英文 ASCII、CRLF 换行，杜绝中文注释被 cmd 截断报错。
+
 ## v2.2.0 - 2026-12-10
 - 托管启动模式（默认）：ProcessStartInfo 直启 Unturned.exe 重定向 stdin/out/err，异步环形缓冲日志，Web 指令 say/save/day/night/kick/ban/shutdown 真生效；保留 ServerHelper.bat 兼容开关。
 - 在线玩家按最后启动标记截断解析连接/断开与上线时长，不再误判历史日志。
